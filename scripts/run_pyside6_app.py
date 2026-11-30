@@ -12,7 +12,7 @@ Usage:
     python scripts/run_pyside6_app.py --ui classic                   # previous widget cockpit
     python scripts/run_pyside6_app.py --test-mode                    # headless smoke test
 
-Keys in the cluster: Space pause · C camera · L lane paint · M mute · O open video ·
+Keys in the cluster: Space pause · C camera · L lane paint · P planned path · M mute · O open video ·
 F full screen · Esc leave full screen · Q quit
 """
 

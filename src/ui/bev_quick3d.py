@@ -49,6 +49,7 @@ from src.tracking.heading import CROSS_MODES, HeadingEstimator
 from src.tracking.ego_pose import EgoPose
 from src.utils.drivable_area import parse_lane_components
 from src.adas.threat import CAUTION, WARNING, format_lead_tag
+from src.planning.render import level_for_scene, scene_rows
 
 # Local copies — do not import bev_widget (QPainter + sprite pipeline).
 BEV_MAX_DIST_M = 70.0
@@ -245,6 +246,10 @@ class _BevDriver:
         self._mini_bev = "{}"
         self._last_chevron_json = None
         self._tag_seed = None
+        # Planned path from src/planning (line, safe band, alternatives).
+        self._plan = None
+        self._show_plan = True
+        self._last_plan_json = (None, None, None)
 
         self._push_camera(
             pitch=DEFAULT_VIEW_PITCH,
@@ -1024,6 +1029,24 @@ class _BevDriver:
         self._set("tagLevel", int(tag["level"]))
         self._set("tagVisible", True)
 
+    def set_plan_visible(self, on):
+        self._show_plan = bool(on)
+        self._publish_plan()
+
+    def _publish_plan(self):
+        """Push the planned path to BevScene: chosen line, its band, safe alternatives."""
+        plan = self._plan if self._show_plan else None
+        line, band, alts = scene_rows(
+            plan, self._render_x, self._poly_segments, start_y=CORRIDOR_START_M,
+        )
+        out = tuple(json.dumps(r, separators=(",", ":")) for r in (line, band, alts))
+        for name, js, last in zip(("planJson", "planBandJson", "planAltJson"),
+                                  out, self._last_plan_json):
+            if js != last:
+                self._set(name, js)
+        self._last_plan_json = out
+        self._set("planLevel", level_for_scene(plan))
+
     def _chevron_payload(self):
         """Chevrons on the gap band (spec UX-FCW-02, UX-GAP-03)."""
         lead = self._threat.lead if self._threat is not None else None
@@ -1125,8 +1148,10 @@ class _BevDriver:
         dt=1.0 / 30.0,
         alerts=None,
         threat=None,
+        plan=None,
     ):
         self._threat = threat
+        self._plan = plan
         if threat is not None:
             self._lane_states = (threat.lane_left, threat.lane_right)
             self._set("laneLeftState", threat.lane_left)
@@ -1191,6 +1216,7 @@ class _BevDriver:
         if chev_json != self._last_chevron_json:
             self._last_chevron_json = chev_json
             self._set("chevronJson", chev_json)
+        self._publish_plan()
         self._refresh_mini_bev()
 
     def reset_view(self):

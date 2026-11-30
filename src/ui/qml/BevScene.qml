@@ -213,6 +213,14 @@ Item {
     property string centerJson: "[]"
     property string edgeJson: "[]"
     property string trailJson: "[]"
+    // Template planner (src/planning): chosen path, its car-wide band, safe alternatives.
+    property string planJson: "[]"
+    property string planBandJson: "[]"
+    property string planAltJson: "[]"
+    property int planLevel: 0          // 0 hidden, 1 safe, 2 caution, 3 no safe path
+    readonly property color planSafe: "#38E1D2"
+    readonly property color planColor: planLevel >= 3 ? threatRed
+                                     : (planLevel === 2 ? threatYellow : planSafe)
 
     onTrafficJsonChanged: applyTraffic()
     onTeslaYChanged: applyTraffic()
@@ -228,6 +236,9 @@ Item {
     onEdgeJsonChanged: applyEdges()
     onTrailJsonChanged: applyTrail()
     onChevronJsonChanged: applyChevrons()
+    onPlanJsonChanged: applySegPool(planRep, root.planJson, 0.06)
+    onPlanBandJsonChanged: applySegPool(planBandRep, root.planBandJson, 0.05)
+    onPlanAltJsonChanged: applySegPool(planAltRep, root.planAltJson, 0.055)
     onShowLaneLinesChanged: { applyLanes(); applyDashes(); applyEdges(); applyTrail() }
     onCinematicRoadChanged: { applyLanes(); applyDashes(); applyEdges(); applyTrail() }
     onEnvModeChanged: refreshEnv()
@@ -243,6 +254,9 @@ Item {
         applyEdges()
         applyTrail()
         applyChevrons()
+        applySegPool(planRep, root.planJson, 0.06)
+        applySegPool(planBandRep, root.planBandJson, 0.05)
+        applySegPool(planAltRep, root.planAltJson, 0.055)
     }
 
     function applyChevrons() {
@@ -1112,6 +1126,50 @@ Item {
                 }
             }
         }
+        // ---- planned path (template planner) ----------------------------
+        Repeater3D {
+            id: planBandRep
+            model: 16
+            Model {
+                visible: false
+                source: "#Cube"
+                materials: PrincipledMaterial {
+                    lighting: PrincipledMaterial.NoLighting
+                    baseColor: root.planColor
+                    opacity: root.planLevel >= 3 ? 0.10 + 0.08 * root.pulse : 0.11
+                    alphaMode: PrincipledMaterial.Blend
+                }
+            }
+        }
+        Repeater3D {
+            id: planAltRep
+            model: 30
+            Model {
+                visible: false
+                source: "#Cube"
+                materials: PrincipledMaterial {
+                    lighting: PrincipledMaterial.NoLighting
+                    baseColor: "#9FC4D6"
+                    opacity: 0.38
+                    alphaMode: PrincipledMaterial.Blend
+                }
+            }
+        }
+        Repeater3D {
+            id: planRep
+            model: 16
+            Model {
+                visible: false
+                source: "#Cube"
+                materials: PrincipledMaterial {
+                    lighting: PrincipledMaterial.NoLighting
+                    baseColor: root.planColor
+                    opacity: root.planLevel >= 3 ? 0.6 + 0.4 * root.pulse : 0.9
+                    alphaMode: PrincipledMaterial.Blend
+                }
+            }
+        }
+
         Repeater3D {
             id: laneRep
             model: 36

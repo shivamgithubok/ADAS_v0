@@ -30,6 +30,8 @@ from src.utils import lane_debug_overlay
 from src.utils.camera_transform import CameraTransform
 from src.tracking.road_state import RoadStateEstimator
 from src.utils.speed_source import make_speed_source
+from src.planning import TrajectoryPlanner
+from src.planning.render import draw_plan_front
 _LIVE_TRT_RUNTIMES = []
 
 
@@ -173,6 +175,11 @@ class InferenceWorker(QThread):
         self._ui_height = None
         self._lane_view = None
         self.lane_draw = LaneDrawStabilizer()
+        # Template trajectory planner (src/planning). Advisory display only.
+        # ADAS_PLANNER=0 turns it off; ADAS_PLAN_LOG=N prints a summary every N frames.
+        self.planner = TrajectoryPlanner() if os.environ.get("ADAS_PLANNER", "1") != "0" else None
+        self.show_plan = self.planner is not None
+        self._plan_log_every = int(os.environ.get("ADAS_PLAN_LOG", "0") or 0)
 
     def set_calibration(self, pitch_deg, height_m):
         """OpenLane P stays locked. Use set_object_calib for ranging sliders."""
@@ -400,6 +407,8 @@ class InferenceWorker(QThread):
                         last_source_ms = None
                         frame_i = 0
                         self.lane_draw.reset()
+                        if self.planner is not None:
+                            self.planner.reset()
                         continue
                     if live:
                         now = time.perf_counter()
@@ -566,6 +575,21 @@ class InferenceWorker(QThread):
                 if lane_world is not None and lane_world.event:
                     print(f"[LaneWorld] frame {frame_i}: {lane_world.event}")
 
+                # Step C2: template trajectory planner on lanes + tracked objects.
+                plan = None
+                if self.planner is not None and frame is not None and use_trt:
+                    try:
+                        plan = self.planner.update(
+                            lane_world, processed_objs, speed_mps, dt=source_dt
+                        )
+                    except Exception as pe:
+                        print(f"[Planner] frame {frame_i}: {pe}", flush=True)
+                        plan = None
+                    if plan is not None and self._plan_log_every > 0 \
+                            and frame_i % self._plan_log_every == 0:
+                        print(f"[Planner] frame {frame_i}: {plan.summary()}", flush=True)
+                alerts_snap["plan"] = plan
+
                 # Step D: All rendering reads the same validated temporal road state.
                 if frame is None or not use_trt:
                     left_3d, right_3d = None, None
@@ -603,6 +627,12 @@ class InferenceWorker(QThread):
                             objects=processed_objs,
                             lines=proposals,
                             last_event=getattr(self, "_lane_debug_event", ""),
+                        )
+                    if self.show_plan and plan is not None:
+                        annotated_frame = draw_plan_front(
+                            annotated_frame, plan,
+                            np.asarray(self.P_matrix, dtype=np.float64),
+                            frame_transform=frame_transform,
                         )
                     if self.sign_detector is not None:
                         ego_mph = None
@@ -714,3 +744,7 @@ class InferenceWorker(QThread):
     def set_lane_draw(self, on):
         self.show_lane_draw = bool(on)
         return self.show_lane_draw
+
+    def set_plan_draw(self, on):
+        self.show_plan = bool(on) and self.planner is not None
+        return self.show_plan

@@ -3,6 +3,7 @@
     perception worker ──frame_processed──▶ ClusterController
                                              ├─ ThreatAssessor   (green/yellow/red, banner, audio)
                                              ├─ BevSceneDriver   (3D scene inside Cluster.qml)
+                                             ├─ TrajectoryPlanner (only when the worker sends no plan, e.g. --sim)
                                              ├─ CameraProvider   (front-camera tile)
                                              ├─ AlertAudio       (earcons)
                                              └─ hud map ──▶ Cluster.qml
@@ -28,6 +29,8 @@ from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickImageProvider, QQuickView
 
 from src.adas.threat import CAUTION, WARNING, ThreatAssessor
+from src.planning import TrajectoryPlanner
+from src.tracking.lane_world import LaneWorld
 from src.ui.bev_quick3d import BevSceneDriver
 
 _QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml")
@@ -204,6 +207,10 @@ class ClusterController(QObject):
         self._has_frame = False
         self._show_camera = False
         self._lane_draw = True
+        self._show_plan = True
+        # Fallback planner for workers that do not plan themselves (simulation).
+        self._planner = TrajectoryPlanner()
+        self._plan_world = LaneWorld()
         self._paused = False
         self._trip_m = 0.0
         self._soc = read_soc_temp_c()
@@ -235,6 +242,8 @@ class ClusterController(QObject):
         self.worker.status_message.connect(self._on_status)
         if hasattr(self.worker, "set_lane_draw"):
             self.worker.set_lane_draw(self._lane_draw)
+        if hasattr(self.worker, "set_plan_draw"):
+            self.worker.set_plan_draw(self._show_plan)
         self.worker.start()
 
     def stop(self):
@@ -271,6 +280,15 @@ class ClusterController(QObject):
         self._refresh()
 
     @Slot()
+    def togglePlan(self):
+        self._show_plan = not self._show_plan
+        if self.worker is not None and hasattr(self.worker, "set_plan_draw"):
+            self.worker.set_plan_draw(self._show_plan)
+        if self.bev is not None:
+            self.bev.set_plan_visible(self._show_plan)
+        self._refresh()
+
+    @Slot()
     def toggleMute(self):
         self.audio.set_muted(not self.audio.muted)
         self._refresh()
@@ -300,6 +318,8 @@ class ClusterController(QObject):
         self.stop()
         self.source = path
         self.assessor.reset()
+        self._planner.reset()
+        self._plan_world.reset()
         self._trip_m = 0.0
         self._has_frame = False
         self._paused = False
@@ -320,11 +340,12 @@ class ClusterController(QObject):
         alerts = alerts or {}
         dt = float(source_dt or 1.0 / 15.0)
         threat = self.assessor.update(objs, cipo_obj, cipo_status, alerts, speed_mps, dt)
+        plan = self._plan_for(alerts, proposals, objs, left_3d, right_3d, speed_mps, dt)
 
         if self.bev is not None:
             self.bev.update_bev_data(
                 proposals, objs, cipo_status, left_3d, right_3d,
-                speed_mps=speed_mps, dt=dt, alerts=alerts, threat=threat,
+                speed_mps=speed_mps, dt=dt, alerts=alerts, threat=threat, plan=plan,
             )
 
         if not self._paused:
@@ -343,11 +364,30 @@ class ClusterController(QObject):
             self._trip_m += max(0.0, float(speed_mps)) * dt
 
         self._last = {
-            "threat": threat, "alerts": alerts, "speed": speed_mps,
+            "threat": threat, "alerts": alerts, "speed": speed_mps, "plan": plan,
             "fps": fps, "latency": latency_ms, "cipo_status": cipo_status,
             "n_objs": len(objs or []),
         }
         self._refresh()
+
+    def _plan_for(self, alerts, proposals, objs, left_3d, right_3d, speed_mps, dt):
+        """The worker's plan, or one made here when the worker sends none."""
+        if "plan" in alerts:
+            return alerts.get("plan")
+        if self._paused:
+            return self._planner.last
+        world = alerts.get("lane_world")
+        if world is None:
+            lines = [p for p in (proposals or [])
+                     if isinstance(p, np.ndarray) and p.ndim == 2 and p.shape[1] == 3]
+            if not lines:
+                lines = [l for l in (left_3d, right_3d) if l is not None]
+            world = self._plan_world.update(lines, dt=dt, speed_mps=speed_mps)
+        try:
+            return self._planner.update(world, objs or [], speed_mps, dt=dt)
+        except Exception as exc:
+            print(f"[Cluster] planner: {exc}", flush=True)
+            return None
 
     # ------------------------------------------------------------ hud map
     def _tick_slow(self):
@@ -463,6 +503,18 @@ class ClusterController(QObject):
         else:
             lane_track, lane_text = "searching", "Searching lanes"
         n = int(alerts.get("n_objects", last.get("n_objs", 0)) or 0)
+        plan = last.get("plan")
+        if not self._show_plan:
+            plan_text, plan_level = "Plan off", 0
+        elif plan is None:
+            plan_text, plan_level = ("Plan —" if last else ""), 0
+        elif not plan.valid:
+            plan_text = {"no speed": "Plan · no speed", "stopped": "Plan · stopped"}.get(
+                plan.reason, "Plan —")
+            plan_level = 0
+        else:
+            plan_text, plan_level = plan.text, int(plan.level)
+        hud.update(planText=plan_text, planLevel=plan_level, showPlan=self._show_plan)
         hud.update(
             laneTrack=lane_track, laneTrackText=lane_text,
             objectsText=f"{n} tracked",
