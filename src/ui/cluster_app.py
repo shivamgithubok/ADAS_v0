@@ -3,7 +3,7 @@
     perception worker ──frame_processed──▶ ClusterController
                                              ├─ ThreatAssessor   (green/yellow/red, banner, audio)
                                              ├─ BevSceneDriver   (3D scene inside Cluster.qml)
-                                             ├─ TrajectoryPlanner (only when the worker sends no plan, e.g. --sim)
+                                             ├─ planner (make_planner; only when the worker sends no plan, e.g. --sim)
                                              ├─ CameraProvider   (front-camera tile)
                                              ├─ AlertAudio       (earcons)
                                              └─ hud map ──▶ Cluster.qml
@@ -29,7 +29,7 @@ from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickImageProvider, QQuickView
 
 from src.adas.threat import CAUTION, WARNING, ThreatAssessor
-from src.planning import TrajectoryPlanner
+from src.planning import make_planner
 from src.tracking.lane_world import LaneWorld
 from src.ui.bev_quick3d import BevSceneDriver
 
@@ -209,7 +209,7 @@ class ClusterController(QObject):
         self._lane_draw = True
         self._show_plan = True
         # Fallback planner for workers that do not plan themselves (simulation).
-        self._planner = TrajectoryPlanner()
+        self._planner = make_planner()
         self._plan_world = LaneWorld()
         self._paused = False
         self._trip_m = 0.0
@@ -378,13 +378,14 @@ class ClusterController(QObject):
             return self._planner.last
         world = alerts.get("lane_world")
         if world is None:
-            lines = [p for p in (proposals or [])
+            lines = [p for p in ([] if proposals is None else list(proposals))
                      if isinstance(p, np.ndarray) and p.ndim == 2 and p.shape[1] == 3]
             if not lines:
                 lines = [l for l in (left_3d, right_3d) if l is not None]
             world = self._plan_world.update(lines, dt=dt, speed_mps=speed_mps)
         try:
-            return self._planner.update(world, objs or [], speed_mps, dt=dt)
+            return self._planner.update(world, objs or [], speed_mps, dt=dt,
+                                        proposals=proposals)
         except Exception as exc:
             print(f"[Cluster] planner: {exc}", flush=True)
             return None

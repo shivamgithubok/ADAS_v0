@@ -17,6 +17,7 @@ lane shape at run time, so one bank works on curves too.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import Dict, Optional
 
@@ -153,6 +154,7 @@ class TemplateBank:
     def __init__(self, cfg: TemplateConfig = TemplateConfig()):
         self.cfg = cfg
         self._sets: Dict[int, TemplateSet] = {}
+        self._lock = threading.Lock()
 
     def bin_of(self, speed_mps: float) -> int:
         v = float(np.clip(speed_mps or 0.0, 0.0, self.cfg.speed_max_mps))
@@ -160,16 +162,46 @@ class TemplateBank:
 
     def get(self, speed_mps: float) -> TemplateSet:
         b = self.bin_of(speed_mps)
-        if b not in self._sets:
-            rng = np.random.default_rng(self.cfg.seed + 1000 * b)
-            self._sets[b] = build_template_set(b * self.cfg.speed_bin_mps, self.cfg, rng)
-        return self._sets[b]
+        ts = self._sets.get(b)
+        if ts is None:
+            with self._lock:               # the background warm-up may be building it
+                ts = self._sets.get(b)
+                if ts is None:
+                    rng = np.random.default_rng(self.cfg.seed + 1000 * b)
+                    ts = build_template_set(b * self.cfg.speed_bin_mps, self.cfg, rng)
+                    self._sets[b] = ts
+        return ts
 
     def warm_up(self) -> None:
         """Build every bin now (a few seconds on a Jetson CPU) instead of on demand."""
         n = int(round(self.cfg.speed_max_mps / self.cfg.speed_bin_mps))
         for b in range(n + 1):
             self.get(b * self.cfg.speed_bin_mps)
+
+    def warm_up_async(self) -> Optional[threading.Thread]:
+        """Build every bin in one background thread so no frame waits for K-means.
+
+        Started at most once per bank; later calls return the running thread.
+        """
+        with self._lock:
+            th = getattr(self, "_warm_thread", None)
+            if th is None:
+                th = threading.Thread(target=self.warm_up, name="template-warmup", daemon=True)
+                self._warm_thread = th
+                th.start()
+        return th
+
+    _shared: Dict[TemplateConfig, "TemplateBank"] = {}
+    _shared_lock = threading.Lock()
+
+    @classmethod
+    def shared(cls, cfg: TemplateConfig = TemplateConfig()) -> "TemplateBank":
+        """One bank per configuration per process (templates are deterministic)."""
+        with cls._shared_lock:
+            bank = cls._shared.get(cfg)
+            if bank is None:
+                bank = cls._shared[cfg] = cls(cfg)
+            return bank
 
     @classmethod
     def from_arrays(cls, sets: Dict[int, TemplateSet],

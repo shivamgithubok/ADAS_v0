@@ -157,6 +157,14 @@ class CostMap:
         if r.right_open:
             out = out + c.w_line * np.exp(-((x - b_r1) ** 2) / s2)
         out = out + np.where((x < b_l1) | (x > b_r1), c.w_other_lane, 0.0)
+
+        # Lane-centre pull, toward the nearest centre of a drivable lane.
+        d_c = np.abs(x - 0.5 * (b_l1 + b_r1))
+        if r.left_open:
+            d_c = np.minimum(d_c, np.abs(x - 0.5 * (b_l2 + b_l1)))
+        if r.right_open:
+            d_c = np.minimum(d_c, np.abs(x - 0.5 * (b_r1 + b_r2)))
+        out = out + c.w_center * d_c ** 2
         return out
 
     def object_cost(self, x, y, t):

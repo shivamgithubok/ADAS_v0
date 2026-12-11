@@ -52,6 +52,13 @@ class PlanResult:
     # Every template this frame (world frame) and its cost, for debug views.
     all_xy: Optional[np.ndarray] = None
     all_cost: Optional[np.ndarray] = None
+    # Per-template cost terms (each (K,)), so a decision can be explained:
+    # road, objects, progress, brake, lateral, consistency. They sum to all_cost.
+    terms: Optional[dict] = None
+    best_index: int = -1
+    # One line saying why, e.g. "lead 24 m closing 6 m/s · left: dashed, +1.4 m/s²".
+    explain: str = ""
+    planner: str = "templates"
 
     def summary(self) -> dict:
         return {
@@ -60,6 +67,7 @@ class PlanResult:
             "n_safe": self.n_safe, "n_total": self.n_total,
             "accel": round(float(self.accel), 2), "lane_target": self.lane_target,
             "scene": self.scene_label, "ms": round(self.compute_ms, 2),
+            "planner": self.planner, "explain": self.explain,
         }
 
 
@@ -69,7 +77,9 @@ class TrajectoryPlanner:
                  bank: Optional[TemplateBank] = None):
         self.cfg = cfg
         self.scene = scene or SceneSource()
-        self.bank = bank or TemplateBank(cfg.templates)
+        self.bank = bank or TemplateBank.shared(cfg.templates)
+        if bank is None and cfg.prebuild_templates:
+            self.bank.warm_up_async()
         self.reset()
 
     def reset(self) -> None:
@@ -79,6 +89,9 @@ class TrajectoryPlanner:
         self._prev_bin = -1
         self._disp: Optional[np.ndarray] = None
         self._open_age = {-1: 1e9, 1: 1e9}
+        self._shown = None          # (decision, text) on display
+        self._pending = None
+        self._pending_n = 0
         self.last = PlanResult(reason="starting")
 
     # --------------------------------------------------------------- lanes
@@ -104,7 +117,9 @@ class TrajectoryPlanner:
 
     # -------------------------------------------------------------- update
     def update(self, lane_world, objects: Sequence[dict], speed_mps: Optional[float],
-               dt: float = 1.0 / 15.0, scene: Optional[SceneContext] = None) -> PlanResult:
+               dt: float = 1.0 / 15.0, scene: Optional[SceneContext] = None,
+               proposals=None) -> PlanResult:
+        """``proposals`` is accepted for interface parity with BehaviorPlanner; unused."""
         t0 = time.perf_counter()
         cfg, dcfg = self.cfg, self.cfg.decision
         dt = float(np.clip(dt or 1.0 / 15.0, 1e-3, 0.5))
@@ -127,26 +142,32 @@ class TrajectoryPlanner:
         t = np.broadcast_to(ts.t[None, :], tx.shape)
         wx = tx + road.shape(ty)                       # bent along the lane
 
-        point = cmap.evaluate(wx, ty, t)
         w = 1.0 / (1.0 + cfg.cost.time_discount * ts.t)
-        point_cost = (point * w[None, :]).sum(axis=1) / w.sum()
+        wmean = lambda a: (a * w[None, :]).sum(axis=1) / w.sum()
+        road_term = wmean(cmap.road_cost(wx, ty))
+        obj_term = wmean(cmap.object_cost(wx, ty, t))
 
         c = cfg.cost
         horizon = ts.t[-1]
         y_keep = v * horizon
         progress = np.maximum(0.0, y_keep - ty[:, -1]) / max(y_keep, 1.0)
-        total = (point_cost
-                 + c.w_progress * progress
-                 + c.w_brake * np.maximum(0.0, -ts.acc)
-                 + c.w_lateral * np.abs(ts.lat))
-
+        terms = {
+            "road": road_term,
+            "objects": obj_term,
+            "progress": c.w_progress * progress,
+            "brake": c.w_brake * np.maximum(0.0, -ts.acc),
+            "lateral": c.w_lateral * np.abs(ts.lat),
+            "consistency": np.zeros_like(road_term),
+        }
         # Temporal consistency: stay close to last frame's choice, shifted by
         # the distance the car has driven since.
         if self._prev_y is not None:
             ds = v * dt
             prev = np.interp(ty + ds, self._prev_y, self._prev_x,
                              left=self._prev_x[0], right=self._prev_x[-1])
-            total = total + c.w_consistency * np.mean(np.abs(tx - prev), axis=1)
+            diff = np.mean(np.abs(tx - prev), axis=1)
+            terms["consistency"] = c.w_consistency * np.minimum(diff, c.consistency_cap_m)
+        total = sum(terms.values())
 
         best = int(np.argmin(total))
         if (b == self._prev_bin and 0 <= self._prev_idx < len(total)
@@ -170,7 +191,7 @@ class TrajectoryPlanner:
                  else LEVEL_CAUTION if cost < dcfg.caution_cost else LEVEL_WARNING)
         acc = float(ts.acc[best])
         lane_target = int(np.clip(road.lane_index(float(path_x[-1]), float(ty[best, -1])), -1, 1))
-        decision, text = self._decide(level, lane_target, acc)
+        decision, text = self._debounce(*self._decide(level, lane_target, acc), level)
 
         safe = np.flatnonzero(total < dcfg.safe_cost)
         alts, alt_costs = self._alternatives(total, wx, ty, best, safe)
@@ -181,6 +202,7 @@ class TrajectoryPlanner:
             alternatives=alts, alt_costs=alt_costs, scene_label=ctx.label,
             speed_bin_mps=float(ts.speed_mps),
             all_xy=np.stack([wx, ty], axis=-1), all_cost=total,
+            terms=terms, best_index=best,
         )
         if not road.valid:
             res.reason = "no lanes: ego lane assumed straight"
@@ -192,6 +214,8 @@ class TrajectoryPlanner:
     def _idle(self, reason: str, ctx: SceneContext, t0: float) -> PlanResult:
         self._prev_y = self._prev_x = self._disp = None
         self._prev_idx = -1
+        self._shown = self._pending = None
+        self._pending_n = 0
         res = PlanResult(valid=False, reason=reason, scene_label=ctx.label,
                          compute_ms=(time.perf_counter() - t0) * 1000.0)
         self.last = res
@@ -210,6 +234,24 @@ class TrajectoryPlanner:
         if acc <= d.slow_acc:
             return "slow", "Slow down"
         return "keep", "Keep lane"
+
+    def _debounce(self, decision: str, text: str, level: int):
+        """Show a new decision only once it has held for a few frames.
+
+        Escalation to a warning is shown at once; everything else waits
+        ``decision_hold_frames`` so a single noisy frame cannot flip the label.
+        """
+        cand = (decision, text)
+        if self._shown is None or level >= LEVEL_WARNING or cand == self._shown:
+            self._shown, self._pending, self._pending_n = cand, None, 0
+            return cand
+        if cand == self._pending:
+            self._pending_n += 1
+        else:
+            self._pending, self._pending_n = cand, 1
+        if self._pending_n >= int(self.cfg.decision.decision_hold_frames):
+            self._shown, self._pending, self._pending_n = cand, None, 0
+        return self._shown
 
     def _alternatives(self, total, wx, ty, best, safe):
         """A few distinct safe templates besides the chosen one."""

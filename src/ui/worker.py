@@ -30,8 +30,8 @@ from src.utils import lane_debug_overlay
 from src.utils.camera_transform import CameraTransform
 from src.tracking.road_state import RoadStateEstimator
 from src.utils.speed_source import make_speed_source
-from src.planning import TrajectoryPlanner
-from src.planning.render import draw_plan_front
+from src.planning import make_planner
+from src.planning.render import draw_plan_front, plan_replaces_corridor
 _LIVE_TRT_RUNTIMES = []
 
 
@@ -175,9 +175,10 @@ class InferenceWorker(QThread):
         self._ui_height = None
         self._lane_view = None
         self.lane_draw = LaneDrawStabilizer()
-        # Template trajectory planner (src/planning). Advisory display only.
-        # ADAS_PLANNER=0 turns it off; ADAS_PLAN_LOG=N prints a summary every N frames.
-        self.planner = TrajectoryPlanner() if os.environ.get("ADAS_PLANNER", "1") != "0" else None
+        # Safe-path planner (src/planning). Advisory display only.
+        # ADAS_PLANNER=0 turns it off; ADAS_PLANNER_KIND=behavior|templates picks one;
+        # ADAS_PLAN_LOG=N prints a summary every N frames.
+        self.planner = make_planner() if os.environ.get("ADAS_PLANNER", "1") != "0" else None
         self.show_plan = self.planner is not None
         self._plan_log_every = int(os.environ.get("ADAS_PLAN_LOG", "0") or 0)
 
@@ -422,6 +423,7 @@ class InferenceWorker(QThread):
                         last_source_ms = source_ms
 
                 proposals = []
+                raw_proposals = None
                 processed_objs = []
                 cipo_obj = None
                 cipo_status = "SAFE"
@@ -580,7 +582,8 @@ class InferenceWorker(QThread):
                 if self.planner is not None and frame is not None and use_trt:
                     try:
                         plan = self.planner.update(
-                            lane_world, processed_objs, speed_mps, dt=source_dt
+                            lane_world, processed_objs, speed_mps, dt=source_dt,
+                            proposals=raw_proposals,
                         )
                     except Exception as pe:
                         print(f"[Planner] frame {frame_i}: {pe}", flush=True)
@@ -596,13 +599,16 @@ class InferenceWorker(QThread):
 
                 # Step E: Render Front View Overlay (Lanes + Drivable Corridor + 3D Bboxes)
                 if frame is not None:
+                    # The planned path band is the drivable surface when it is
+                    # drawn; the lime corridor fill would sit under it twice.
+                    plan_drawn = plan_replaces_corridor(plan, self.show_plan)
                     annotated_frame = draw_front_view_cipo(
                         frame,
                         proposals,
                         processed_objs,
                         cipo_obj,
                         np.asarray(self.P_matrix, dtype=np.float64),
-                        show_drivable=True,
+                        show_drivable=not plan_drawn,
                         ego_left=ego_left,
                         ego_right=ego_right,
                         frame_transform=frame_transform,
@@ -628,7 +634,7 @@ class InferenceWorker(QThread):
                             lines=proposals,
                             last_event=getattr(self, "_lane_debug_event", ""),
                         )
-                    if self.show_plan and plan is not None:
+                    if plan_drawn:
                         annotated_frame = draw_plan_front(
                             annotated_frame, plan,
                             np.asarray(self.P_matrix, dtype=np.float64),

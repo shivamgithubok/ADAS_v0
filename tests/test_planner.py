@@ -3,6 +3,7 @@
 Run:  python -m pytest -q tests/test_planner.py
 """
 
+import dataclasses
 import os
 import sys
 
@@ -11,7 +12,7 @@ import numpy as np
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from src.planning import SceneContext, TrajectoryPlanner  # noqa: E402
-from src.planning.config import TemplateConfig  # noqa: E402
+from src.planning.config import DEFAULT_CONFIG, TemplateConfig  # noqa: E402
 from src.planning.cost_map import CostMap, RoadModel, obstacles_from_objects  # noqa: E402
 from src.planning.planner import LEVEL_SAFE, LEVEL_WARNING  # noqa: E402
 from src.planning.templates import TemplateBank, kmeans  # noqa: E402
@@ -165,7 +166,8 @@ def test_no_lane_world_assumes_ego_lane():
 
 def test_runs_fast_enough():
     objs = [car(i, 10.0 + 6 * i, lane=(i % 3) - 1, vy=-2.0) for i in range(12)]
-    p = TrajectoryPlanner()
+    # Steady state: the background warm-up would compete for the CPU here.
+    p = TrajectoryPlanner(dataclasses.replace(DEFAULT_CONFIG, prebuild_templates=False))
     p.update(world(), objs, V, DT)          # builds the template bin
     ms = [p.update(world(), objs, V, DT).compute_ms for _ in range(20)]
     assert float(np.median(ms)) < 15.0
@@ -175,3 +177,39 @@ def test_warning_level_when_everything_is_blocked():
     objs = [car(1, 4.0, lane=0, vy=-15.0), car(2, 0.5, lane=-1), car(3, 0.5, lane=1)]
     out = plan(objs)
     assert out.level == LEVEL_WARNING, out.summary()
+
+
+def test_unfollowed_lane_change_is_dropped():
+    """An advisory lane change the driver does not take must not stick (GRMN6693)."""
+    p = TrajectoryPlanner()
+    w = world()
+    blocked = [car(1, 25.0, lane=0, vy=-10.0), car(2, 6.0, lane=1)]
+    for _ in range(8):
+        out = p.update(w, blocked, V, DT)
+    assert out.decision == "left", out.summary()
+    # The lead speeds up and the car stays in its lane: back to keep lane.
+    clear = [car(1, 40.0, lane=0, vy=0.0)]
+    for _ in range(8):
+        out = p.update(w, clear, V, DT)
+    assert out.decision == "keep", out.summary()
+    assert out.terms["consistency"][out.best_index] <= 0.15 * 0.6 + 1e-9
+    assert abs(out.path[-1, 0]) < 0.6        # back on the lane centre, not a nudge
+
+
+def test_one_noisy_frame_does_not_flip_the_label():
+    p = TrajectoryPlanner()
+    w = world()
+    for _ in range(6):
+        out = p.update(w, [], V, DT)
+    assert out.decision == "keep"
+    # One frame of a phantom slow car right ahead, then gone.
+    p.update(w, [car(1, 22.0, lane=0, vy=-10.0)], V, DT)
+    assert p.last.decision == "keep", p.last.summary()
+    out = p.update(w, [], V, DT)
+    assert out.decision == "keep"
+
+
+def test_cost_terms_sum_to_total():
+    out = plan([car(1, 25.0, lane=0, vy=-6.0)])
+    total = sum(v for v in out.terms.values())
+    assert np.allclose(total, out.all_cost)

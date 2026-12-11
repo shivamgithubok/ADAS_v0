@@ -49,7 +49,7 @@ from src.tracking.heading import CROSS_MODES, HeadingEstimator
 from src.tracking.ego_pose import EgoPose
 from src.utils.drivable_area import parse_lane_components
 from src.adas.threat import CAUTION, WARNING, format_lead_tag
-from src.planning.render import level_for_scene, scene_rows
+from src.planning.render import level_for_scene, plan_replaces_corridor, scene_rows
 
 # Local copies — do not import bev_widget (QPainter + sprite pipeline).
 BEV_MAX_DIST_M = 70.0
@@ -79,6 +79,9 @@ CORRIDOR_SEGS = 16
 BOUNDARY_SEGS = 12
 CORRIDOR_START_M = 5.0   # same near anchor as the lane lines, ahead of the ego body
 CORRIDOR_DRAW_M = 30.0   # practical cluster lookahead
+# An outer lane line (slot +-2) is drawn only while it has been detected within
+# this long. Unseen outer slots sit at default offsets and read as extra lanes.
+OUTER_LINE_HOLD_S = 2.0
 
 # Lane-slot presence hysteresis: how a neighbouring marking fades in/out.
 SLOT_MATCH_M = 0.90
@@ -250,6 +253,7 @@ class _BevDriver:
         self._plan = None
         self._show_plan = True
         self._last_plan_json = (None, None, None)
+        self._line_seen_t = {}   # road-fixed boundary id -> last time detected
 
         self._push_camera(
             pitch=DEFAULT_VIEW_PITCH,
@@ -440,6 +444,10 @@ class _BevDriver:
             return
         ids = boundary_ids(world.ego_lane_id)
         self._bound_target = {ids[k]: world.offset(k) for k in SLOTS}
+        now = time.perf_counter()
+        for k in SLOTS:
+            if world.is_seen(k):
+                self._line_seen_t[ids[k]] = now
         if not self._bound_disp:
             self._bound_disp = dict(self._bound_target)
         self._refresh_view_world()
@@ -456,13 +464,25 @@ class _BevDriver:
         )
         self._view_world = dataclasses.replace(w, offsets=offs, c1=0.0)
 
-    def _display_lines(self):
-        """(x at y=0, pal) for the four drawn boundaries; pal 1/2 is the ego pair."""
+    def _display_lines(self, seen_only=False):
+        """(x at y=0, pal) for the four drawn boundaries; pal 1/2 is the ego pair.
+
+        ``seen_only`` drops an outer line (slot +-2) that has not been detected
+        for ``OUTER_LINE_HOLD_S``: the 3D road then shows only real lanes.
+        """
         vw = self._view_world
         if vw is None:
             return []
         pal = {-2: 0, -1: 1, 1: 2, 2: 0}
-        return [(vw.offset(k), pal[k]) for k in SLOTS]
+        ids = boundary_ids(vw.ego_lane_id)
+        now = time.perf_counter()
+        out = []
+        for k in SLOTS:
+            if seen_only and abs(k) == 2 and \
+                    now - self._line_seen_t.get(ids[k], -1e9) > OUTER_LINE_HOLD_S:
+                continue
+            out.append((vw.offset(k), pal[k]))
+        return out
 
     def _ego_lane_center(self):
         """Centre of the ego lane at the car, as drawn."""
@@ -579,6 +599,8 @@ class _BevDriver:
         """How far the drivable band runs. No lead, no band."""
         if not self.lane_frame.valid:
             return None
+        if plan_replaces_corridor(self._plan, self._show_plan):
+            return None   # the planned path band is the drivable surface
         end = CORRIDOR_DRAW_M
         if self._threat is not None:
             lead = self._threat.lead
@@ -690,7 +712,7 @@ class _BevDriver:
         """Four lane markings scrolling toward the ego. Ego pair can turn red."""
         if not self.lane_frame.valid:
             return []
-        lines = self._display_lines()
+        lines = self._display_lines(seen_only=True)
         spans = [
             (a, b) for a, b in self.lane_frame.dash_spans(
                 BEV_MAX_DIST_M, phase_m=self._paint_m, max_dashes=5,
@@ -1032,6 +1054,10 @@ class _BevDriver:
     def set_plan_visible(self, on):
         self._show_plan = bool(on)
         self._publish_plan()
+        corr = json.dumps(self._corridor_payload(), separators=(",", ":"))
+        if corr != self._last_corridor_json:
+            self._last_corridor_json = corr
+            self._set("corridorJson", corr)
 
     def _publish_plan(self):
         """Push the planned path to BevScene: chosen line, its band, safe alternatives."""

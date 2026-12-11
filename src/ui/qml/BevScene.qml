@@ -742,6 +742,7 @@ Item {
                 m.scale = Qt.vector3d((r.w || 0.18) / 100.0, 0.00022, (r.len || 2.5) / 100.0)
                 if (m.pal !== undefined)
                     m.pal = r.c | 0
+                m.opacity = (r.a !== undefined) ? r.a : 1.0
             } else {
                 m.visible = false
             }
@@ -1136,7 +1137,7 @@ Item {
                 materials: PrincipledMaterial {
                     lighting: PrincipledMaterial.NoLighting
                     baseColor: root.planColor
-                    opacity: root.planLevel >= 3 ? 0.10 + 0.08 * root.pulse : 0.11
+                    opacity: root.planLevel >= 3 ? 0.16 + 0.10 * root.pulse : 0.22
                     alphaMode: PrincipledMaterial.Blend
                 }
             }
