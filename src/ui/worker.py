@@ -30,7 +30,8 @@ from src.utils import lane_debug_overlay
 from src.utils.camera_transform import CameraTransform
 from src.tracking.road_state import RoadStateEstimator
 from src.utils.speed_source import make_speed_source
-from src.planning import make_planner
+from src.planning import DEFAULT_CONFIG, make_planner, planner_kind
+from src.planning.templates import TemplateBank
 from src.planning.render import draw_plan_front, plan_replaces_corridor
 _LIVE_TRT_RUNTIMES = []
 
@@ -179,6 +180,12 @@ class InferenceWorker(QThread):
         # ADAS_PLANNER=0 turns it off; ADAS_PLANNER_KIND=behavior|templates picks one;
         # ADAS_PLAN_LOG=N prints a summary every N frames.
         self.planner = make_planner() if os.environ.get("ADAS_PLANNER", "1") != "0" else None
+        # Built planners by kind, so switching back and forth keeps each one warm.
+        self._planners = {} if self.planner is None else {planner_kind(self.planner): self.planner}
+        if self.planner is not None and DEFAULT_CONFIG.prebuild_templates:
+            # Build the template planner's K-means bank in the background now, so
+            # switching to it from the cluster (T) does not stall a frame.
+            TemplateBank.shared(DEFAULT_CONFIG.templates).warm_up_async()
         self.show_plan = self.planner is not None
         self._plan_log_every = int(os.environ.get("ADAS_PLAN_LOG", "0") or 0)
 
@@ -754,3 +761,18 @@ class InferenceWorker(QThread):
     def set_plan_draw(self, on):
         self.show_plan = bool(on) and self.planner is not None
         return self.show_plan
+
+    def set_planner_kind(self, kind):
+        """Swap the safe-path planner ("behavior" or "templates") at run time.
+
+        Called from the UI thread; the worker picks up the new object on its
+        next frame (a single attribute assignment).
+        """
+        if self.planner is None:
+            return None
+        p = self._planners.get(kind)
+        if p is None:
+            p = self._planners[kind] = make_planner(kind)
+        p.reset()
+        self.planner = p
+        return kind

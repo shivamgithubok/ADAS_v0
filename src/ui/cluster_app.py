@@ -29,7 +29,7 @@ from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickImageProvider, QQuickView
 
 from src.adas.threat import CAUTION, WARNING, ThreatAssessor
-from src.planning import make_planner
+from src.planning import make_planner, planner_kind
 from src.tracking.lane_world import LaneWorld
 from src.ui.bev_quick3d import BevSceneDriver
 
@@ -210,6 +210,8 @@ class ClusterController(QObject):
         self._show_plan = True
         # Fallback planner for workers that do not plan themselves (simulation).
         self._planner = make_planner()
+        self._planner_kind = planner_kind(self._planner)
+        self._planners = {self._planner_kind: self._planner}
         self._plan_world = LaneWorld()
         self._paused = False
         self._trip_m = 0.0
@@ -244,6 +246,8 @@ class ClusterController(QObject):
             self.worker.set_lane_draw(self._lane_draw)
         if hasattr(self.worker, "set_plan_draw"):
             self.worker.set_plan_draw(self._show_plan)
+        if hasattr(self.worker, "set_planner_kind"):
+            self.worker.set_planner_kind(self._planner_kind)
         self.worker.start()
 
     def stop(self):
@@ -286,6 +290,20 @@ class ClusterController(QObject):
             self.worker.set_plan_draw(self._show_plan)
         if self.bev is not None:
             self.bev.set_plan_visible(self._show_plan)
+        self._refresh()
+
+    @Slot()
+    def togglePlanner(self):
+        """Switch between the behaviour planner (IDM + MOBIL) and the template one."""
+        kind = "templates" if self._planner_kind == "behavior" else "behavior"
+        self._planner_kind = kind
+        if kind not in self._planners:
+            self._planners[kind] = make_planner(kind)
+        self._planner = self._planners[kind]
+        self._planner.reset()
+        if self.worker is not None and hasattr(self.worker, "set_planner_kind"):
+            self.worker.set_planner_kind(kind)
+        print(f"[Cluster] planner: {kind}", flush=True)
         self._refresh()
 
     @Slot()
@@ -515,7 +533,8 @@ class ClusterController(QObject):
             plan_level = 0
         else:
             plan_text, plan_level = plan.text, int(plan.level)
-        hud.update(planText=plan_text, planLevel=plan_level, showPlan=self._show_plan)
+        hud.update(planText=plan_text, planLevel=plan_level, showPlan=self._show_plan,
+                   plannerKind=self._planner_kind)
         hud.update(
             laneTrack=lane_track, laneTrackText=lane_text,
             objectsText=f"{n} tracked",

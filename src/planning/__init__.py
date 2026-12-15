@@ -32,6 +32,11 @@ from src.planning.scene_context import SceneContext, SceneSource
 PLANNER_KINDS = ("behavior", "templates")
 
 
+def planner_kind(planner) -> str:
+    """"behavior" or "templates" for a planner made by make_planner."""
+    return "templates" if isinstance(planner, TrajectoryPlanner) else "behavior"
+
+
 def make_planner(kind: str = None, cfg: PlannerConfig = DEFAULT_CONFIG, scene=None):
     """Build the configured planner. ``kind`` > ADAS_PLANNER_KIND > cfg.kind."""
     kind = (kind or os.environ.get("ADAS_PLANNER_KIND") or cfg.kind).strip().lower()
@@ -45,5 +50,5 @@ def make_planner(kind: str = None, cfg: PlannerConfig = DEFAULT_CONFIG, scene=No
 
 __all__ = [
     "DEFAULT_CONFIG", "PlannerConfig", "PlanResult", "TrajectoryPlanner",
-    "SceneContext", "SceneSource", "make_planner", "PLANNER_KINDS",
+    "SceneContext", "SceneSource", "make_planner", "planner_kind", "PLANNER_KINDS",
 ]

@@ -164,19 +164,22 @@ class TemplateBank:
         b = self.bin_of(speed_mps)
         ts = self._sets.get(b)
         if ts is None:
-            with self._lock:               # the background warm-up may be building it
-                ts = self._sets.get(b)
-                if ts is None:
-                    rng = np.random.default_rng(self.cfg.seed + 1000 * b)
-                    ts = build_template_set(b * self.cfg.speed_bin_mps, self.cfg, rng)
-                    self._sets[b] = ts
+            # Build without holding the lock. Waiting on it starved the frame:
+            # the warm-up thread re-takes it bin after bin, and a frame that
+            # needed one bin waited ~3 s for the whole bank. Same seed per bin,
+            # so a rare duplicate build gives the identical set.
+            rng = np.random.default_rng(self.cfg.seed + 1000 * b)
+            built = build_template_set(b * self.cfg.speed_bin_mps, self.cfg, rng)
+            with self._lock:
+                ts = self._sets.setdefault(b, built)
         return ts
 
     def warm_up(self) -> None:
         """Build every bin now (a few seconds on a Jetson CPU) instead of on demand."""
         n = int(round(self.cfg.speed_max_mps / self.cfg.speed_bin_mps))
         for b in range(n + 1):
-            self.get(b * self.cfg.speed_bin_mps)
+            if b not in self._sets:
+                self.get(b * self.cfg.speed_bin_mps)
 
     def warm_up_async(self) -> Optional[threading.Thread]:
         """Build every bin in one background thread so no frame waits for K-means.

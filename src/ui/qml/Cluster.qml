@@ -1181,6 +1181,8 @@ Item {
                         { a: "camera", t: app.val("showCamera", false) ? "3D view  C" : "Camera  C" },
                         { a: "lanes", t: app.val("laneDraw", true) ? "Lane paint on  L" : "Lane paint off  L" },
                         { a: "plan", t: app.val("showPlan", true) ? "Path on  P" : "Path off  P" },
+                        { a: "planner", t: app.val("plannerKind", "behavior") === "templates"
+                                           ? "Planner: Templates  T" : "Planner: IDM  T" },
                         { a: "mute", t: app.val("muted", false) ? "Sound off  M" : "Sound on  M" },
                         { a: "full", t: "Full screen  F" }
                     ]
@@ -1218,6 +1220,7 @@ Item {
         else if (a === "camera") cluster.toggleCamera()
         else if (a === "lanes") cluster.toggleLaneDraw()
         else if (a === "plan") cluster.togglePlan()
+        else if (a === "planner") cluster.togglePlanner()
         else if (a === "mute") cluster.toggleMute()
         else if (a === "full") cluster.toggleFullscreen()
     }
@@ -1239,6 +1242,7 @@ Item {
         case Qt.Key_C: app.action("camera"); break
         case Qt.Key_L: app.action("lanes"); break
         case Qt.Key_P: app.action("plan"); break
+        case Qt.Key_T: app.action("planner"); break
         case Qt.Key_M: app.action("mute"); break
         case Qt.Key_F: app.action("full"); break
         case Qt.Key_Escape: cluster.exitFullscreen(); break
