@@ -555,8 +555,20 @@ class ClusterController(QObject):
             hud["tripText"], hud["tripUnit"] = f"{self._trip_m / 1000.0:.1f}", "km"
         else:
             hud["tripText"], hud["tripUnit"] = f"{self._trip_m / 1609.344:.1f}", "mi"
+        qwen = alerts.get("qwen") or {}
+        qwen_state = str(qwen.get("state") or "")
+        qwen_reason = str(qwen.get("reasoning") or "").strip()
+        if not qwen_reason:
+            qwen_reason = {
+                "offline": "offline",
+                "waiting": str(qwen.get("detail") or "waiting for the next view"),
+                "error": str(qwen.get("detail") or "no path"),
+                "stale": "the last path expired",
+                "starting": "starting",
+            }.get(qwen_state, "")
         hud.update(engLanes=bool(caps.get("lanes")), engVehicles=bool(caps.get("vehicles")),
-                   engSigns=bool(caps.get("signs")))
+                   engSigns=bool(caps.get("signs")), engQwen=qwen_state == "ok",
+                   qwenReason=qwen_reason, qwenState=qwen_state)
 
         # Clock + SoC
         now = datetime.now()

@@ -33,6 +33,7 @@ from src.utils.speed_source import make_speed_source
 from src.planning import DEFAULT_CONFIG, make_planner, planner_kind
 from src.planning.templates import TemplateBank
 from src.planning.render import draw_plan_front, plan_replaces_corridor
+from src.planning.qwen_drive import QwenDriveBridge, qwen_enabled
 _LIVE_TRT_RUNTIMES = []
 
 
@@ -187,6 +188,8 @@ class InferenceWorker(QThread):
             # switching to it from the cluster (T) does not stall a frame.
             TemplateBank.shared(DEFAULT_CONFIG.templates).warm_up_async()
         self.show_plan = self.planner is not None
+        # Monocular Qwen-Drive on localhost (Thor). ADAS_QWEN=0 leaves the local planner only.
+        self.qwen = QwenDriveBridge() if qwen_enabled() else None
         self._plan_log_every = int(os.environ.get("ADAS_PLAN_LOG", "0") or 0)
 
     def set_calibration(self, pitch_deg, height_m):
@@ -222,6 +225,9 @@ class InferenceWorker(QThread):
         tracker = None
         detector = None
         road_state_estimator = RoadStateEstimator()
+        if self.qwen is not None:
+            self.qwen.start()
+            print(f"[Qwen-Drive] client {self.qwen.cfg.base_url}", flush=True)
         try:
             self.speed_source = make_speed_source(
                 self.speed_spec, None if self.live else self.video_path
@@ -404,6 +410,7 @@ class InferenceWorker(QThread):
                 frame = None
                 frame_transform = None
                 source_dt = 1.0 / 30.0
+                source_ms = None
                 if cap and cap.isOpened():
                     ret, frame = cap.read()
                     if not ret:
@@ -598,6 +605,15 @@ class InferenceWorker(QThread):
                     if plan is not None and self._plan_log_every > 0 \
                             and frame_i % self._plan_log_every == 0:
                         print(f"[Planner] frame {frame_i}: {plan.summary()}", flush=True)
+                if self.qwen is not None and frame is not None:
+                    # Upload four front frames. The Thor process cannot open this
+                    # machine's video path (that is the "video not found" error).
+                    speed_now = None if speed_mps is None else float(speed_mps)
+                    self.qwen.note_live(frame, speed_now)
+                    qplan = self.qwen.current_plan()
+                    if qplan is not None:
+                        plan = qplan
+                    alerts_snap["qwen"] = self.qwen.snapshot()
                 alerts_snap["plan"] = plan
 
                 # Step D: All rendering reads the same validated temporal road state.
@@ -646,6 +662,7 @@ class InferenceWorker(QThread):
                             annotated_frame, plan,
                             np.asarray(self.P_matrix, dtype=np.float64),
                             frame_transform=frame_transform,
+                            show_alternatives=getattr(plan, "planner", "") == "qwen",
                         )
                     if self.sign_detector is not None:
                         ego_mph = None
@@ -699,6 +716,8 @@ class InferenceWorker(QThread):
                 self.msleep(sleep_ms)
 
         finally:
+            if self.qwen is not None:
+                self.qwen.stop()
             if cap:
                 cap.release()
             if self.speed_source is not None:

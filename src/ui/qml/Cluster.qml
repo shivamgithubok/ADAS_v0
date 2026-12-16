@@ -1062,7 +1062,7 @@ Item {
         // ------------------------------------------------ bottom status bar
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
-            y: 728
+            y: 775
             spacing: 44
             opacity: app.dimOpacity
 
@@ -1099,7 +1099,8 @@ Item {
                     model: [
                         { k: "engLanes", t: "LANES" },
                         { k: "engVehicles", t: "VEHICLES" },
-                        { k: "engSigns", t: "SIGNS" }
+                        { k: "engSigns", t: "SIGNS" },
+                        { k: "engQwen", t: "QWEN" }
                     ]
                     Row {
                         spacing: 7
@@ -1159,6 +1160,53 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 font.family: app.uiFont; font.pixelSize: 20; font.weight: Font.Bold
                 font.letterSpacing: 1
+            }
+        }
+
+        // Action line, just under the bottom edge of the hex.
+        Rectangle {
+            id: actionBar
+            x: 360
+            y: 840
+            width: 1200
+            height: 44
+            radius: 22
+            visible: app.val("qwenReason", "") !== ""
+            z: 21
+            color: "#12121C"
+            border.width: 1
+            border.color: app.val("qwenState", "") === "ok"
+                          ? Qt.rgba(76 / 255, 214 / 255, 255 / 255, 0.85)
+                          : Qt.rgba(255 / 255, 154 / 255, 77 / 255, 0.9)
+
+            Row {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 22
+                anchors.rightMargin: 22
+                spacing: 8
+
+                Text {
+                    id: actionLabel
+                    text: "Action :"
+                    color: app.val("qwenState", "") === "ok" ? app.infoCyan : app.systemOrange
+                    font.family: app.uiFont
+                    font.pixelSize: 18
+                    font.weight: Font.Bold
+                    font.letterSpacing: 0.4
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    width: actionBar.width - actionLabel.implicitWidth - 60
+                    text: app.val("qwenReason", "")
+                    color: "#F2F2F8"
+                    font.family: app.uiFont
+                    font.pixelSize: 18
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                    anchors.verticalCenter: parent.verticalCenter
+                }
             }
         }
 

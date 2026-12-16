@@ -1062,8 +1062,10 @@ class _BevDriver:
     def _publish_plan(self):
         """Push the planned path to BevScene: chosen line, its band, safe alternatives."""
         plan = self._plan if self._show_plan else None
+        alts_n = 4 if plan is not None and getattr(plan, "planner", "") == "qwen" else 0
         line, band, alts = scene_rows(
             plan, self._render_x, self._poly_segments, start_y=CORRIDOR_START_M,
+            max_alts=alts_n,
         )
         out = tuple(json.dumps(r, separators=(",", ":")) for r in (line, band, alts))
         for name, js, last in zip(("planJson", "planBandJson", "planAltJson"),
