@@ -218,7 +218,9 @@ Item {
     property string planBandJson: "[]"
     property string planAltJson: "[]"
     property int planLevel: 0          // 0 hidden, 1 safe, 2 caution, 3 no safe path
+    property string qwenJson: "[]"     // thin model trajectory, not the safe-place band
     readonly property color planSafe: "#38E1D2"
+    readonly property color qwenStrip: "#46DC55"
     readonly property color planColor: planLevel >= 3 ? threatRed
                                      : (planLevel === 2 ? threatYellow : planSafe)
 
@@ -237,6 +239,7 @@ Item {
     onTrailJsonChanged: applyTrail()
     onChevronJsonChanged: applyChevrons()
     onPlanJsonChanged: applySegPool(planRep, root.planJson, 0.06)
+    onQwenJsonChanged: applySegPool(qwenRep, root.qwenJson, 0.055)
     onPlanBandJsonChanged: applySegPool(planBandRep, root.planBandJson, 0.05)
     onPlanAltJsonChanged: applySegPool(planAltRep, root.planAltJson, 0.055)
     onShowLaneLinesChanged: { applyLanes(); applyDashes(); applyEdges(); applyTrail() }
@@ -257,6 +260,7 @@ Item {
         applySegPool(planRep, root.planJson, 0.06)
         applySegPool(planBandRep, root.planBandJson, 0.05)
         applySegPool(planAltRep, root.planAltJson, 0.055)
+        applySegPool(qwenRep, root.qwenJson, 0.055)
     }
 
     function applyChevrons() {
@@ -1166,6 +1170,21 @@ Item {
                     lighting: PrincipledMaterial.NoLighting
                     baseColor: root.planColor
                     opacity: root.planLevel >= 3 ? 0.6 + 0.4 * root.pulse : 0.9
+                    alphaMode: PrincipledMaterial.Blend
+                }
+            }
+        }
+        // Qwen trajectory only: a thin green strip, not the safe-place band.
+        Repeater3D {
+            id: qwenRep
+            model: 16
+            Model {
+                visible: false
+                source: "#Cube"
+                materials: PrincipledMaterial {
+                    lighting: PrincipledMaterial.NoLighting
+                    baseColor: root.qwenStrip
+                    opacity: 0.95
                     alphaMode: PrincipledMaterial.Blend
                 }
             }

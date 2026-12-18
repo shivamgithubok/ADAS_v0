@@ -40,9 +40,11 @@ def planner_kind(planner) -> str:
 def make_planner(kind: str = None, cfg: PlannerConfig = DEFAULT_CONFIG, scene=None):
     """Build the configured planner. ``kind`` > ADAS_PLANNER_KIND > cfg.kind."""
     kind = (kind or os.environ.get("ADAS_PLANNER_KIND") or cfg.kind).strip().lower()
-    if kind == "templates":
-        return TrajectoryPlanner(cfg, scene=scene)
-    if kind == "behavior":
+    # K-means template planner is parked. The Qwen trajectory strip takes that
+    # place for now; the safe-place band stays on IDM + MOBIL.
+    # if kind == "templates":
+    #     return TrajectoryPlanner(cfg, scene=scene)
+    if kind in ("behavior", "templates"):
         from src.planning.behavior_planner import BehaviorPlanner
         return BehaviorPlanner(cfg, scene=scene)
     raise ValueError(f"unknown planner kind {kind!r}; use one of {PLANNER_KINDS}")

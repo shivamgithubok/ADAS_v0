@@ -114,6 +114,49 @@ def _draw_pro_detection_box(img, overlay, x1, y1, x2, y2, track_id, label, dist_
     cv2.putText(img, row2, (chip_x + 6, y_r2), font_r2, fs2, color, th2, cv2.LINE_AA)
 
 
+# BGR chip colors for YOLOv8n traffic boxes (not vehicle CIPO boxes).
+_TRAFFIC_LIGHT_BGR = {
+    "red": (40, 40, 255),
+    "yellow": (0, 220, 255),
+    "green": (40, 200, 40),
+    "unknown": (180, 180, 180),
+}
+
+
+def draw_yolo_traffic(img, detections):
+    """Camera overlay for YOLOv8n traffic lights and stop signs."""
+    if img is None or not detections:
+        return img
+    h, w = img.shape[:2]
+    for det in detections:
+        x1, y1, x2, y2 = (int(v) for v in det.get("bbox", (0, 0, 0, 0)))
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(w - 1, x2), min(h - 1, y2)
+        if x2 <= x1 or y2 <= y1:
+            continue
+        kind = str(det.get("class", ""))
+        if kind == "traffic light":
+            state = str(det.get("light") or "unknown")
+            color = _TRAFFIC_LIGHT_BGR.get(state, _TRAFFIC_LIGHT_BGR["unknown"])
+            text = "TRAFFIC LIGHT" if state == "unknown" else f"{state.upper()} LIGHT"
+        elif kind == "stop sign":
+            color = (40, 40, 255)
+            text = "STOP"
+        else:
+            continue
+        cv2.rectangle(img, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        (tw, th), _ = cv2.getTextSize(text, font, 0.5, 1)
+        chip_y = y1 - th - 10
+        if chip_y < 2:
+            chip_y = y2 + 4
+        cv2.rectangle(img, (x1, chip_y), (x1 + tw + 8, chip_y + th + 8), color, -1)
+        cv2.putText(
+            img, text, (x1 + 4, chip_y + th + 2),
+            font, 0.5, (0, 0, 0), 1, cv2.LINE_AA,
+        )
+    return img
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 

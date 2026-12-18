@@ -1,14 +1,25 @@
 import os
 
+import cv2
 import numpy as np
 
-# COCO vehicle classes used for ADAS
+# COCO vehicle classes used for ADAS. Traffic stays out of the ground tracker.
 VEHICLE_CLASSES = {
     2: "car",
     3: "motorcycle",
     5: "bus",
     7: "truck",
 }
+
+# Same YOLOv8n head. Drawn on the camera; not ranged as vehicles.
+TRAFFIC_CLASSES = {
+    9: "traffic light",
+    11: "stop sign",
+}
+
+YOLO_CLASSES = {**VEHICLE_CLASSES, **TRAFFIC_CLASSES}
+_VEHICLE_NAMES = frozenset(VEHICLE_CLASSES.values())
+_TRAFFIC_NAMES = frozenset(TRAFFIC_CLASSES.values())
 
 _TRACKER_YAML = os.path.join(os.path.dirname(__file__), "bytetrack_lowfps.yaml")
 
@@ -42,6 +53,56 @@ def _is_ego_hood_box(bbox, frame_w, frame_h):
 
 def _drop_ego_hood(detections, frame_w, frame_h):
     return [d for d in detections if not _is_ego_hood_box(d["bbox"], frame_w, frame_h)]
+
+
+def classify_traffic_light(frame_bgr, bbox):
+    """Red / yellow / green from the lamp pixels inside a YOLOv8n traffic-light box.
+
+    Same HSV test as tests/test_traffic_light.py, with yellow between red and green.
+    """
+    if frame_bgr is None or bbox is None:
+        return "unknown"
+    h, w = frame_bgr.shape[:2]
+    x1, y1, x2, y2 = (int(v) for v in bbox)
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(w, x2), min(h, y2)
+    if x2 <= x1 or y2 <= y1:
+        return "unknown"
+    crop = frame_bgr[y1:y2, x1:x2]
+    if crop.size == 0:
+        return "unknown"
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    red = cv2.countNonZero(
+        cv2.inRange(hsv, (0, 100, 100), (10, 255, 255))
+        | cv2.inRange(hsv, (160, 100, 100), (180, 255, 255))
+    )
+    yellow = cv2.countNonZero(cv2.inRange(hsv, (15, 100, 100), (35, 255, 255)))
+    green = cv2.countNonZero(cv2.inRange(hsv, (40, 100, 100), (90, 255, 255)))
+    counts = (("red", red), ("yellow", yellow), ("green", green))
+    state, n = max(counts, key=lambda item: item[1])
+    if n <= 0:
+        return "unknown"
+    return state
+
+
+def select_traffic_light(detections, frame_w=0):
+    """One lamp for the speed-gauge icon: the light nearest the image centre.
+
+    Returns ``red``, ``yellow``, ``green``, ``unknown``, or ``""`` when none
+    is in view. Stop signs are not a lamp.
+    """
+    lights = [d for d in (detections or []) if str(d.get("class", "")) == "traffic light"]
+    if not lights:
+        return ""
+
+    def _rank(det):
+        box = det.get("bbox") or (0, 0, 0, 0)
+        cx = 0.5 * (float(box[0]) + float(box[2]))
+        centre = (float(frame_w) * 0.5) if frame_w else cx
+        return (abs(cx - centre), -float(det.get("conf") or 0.0))
+
+    state = str(min(lights, key=_rank).get("light") or "unknown")
+    return state if state in ("red", "yellow", "green", "unknown") else "unknown"
 
 
 def _iou(a, b):
@@ -163,6 +224,7 @@ class OfflineYOLOVehicleDetector:
         self.model = None
         self.model_path = None
         self._last_dets = []
+        self.last_traffic = []
         self._coast_frames = 0
         self._next_fallback_id = 10000
 
@@ -218,7 +280,9 @@ class OfflineYOLOVehicleDetector:
             return detections
         for box in results.boxes:
             cls_id = int(box.cls[0])
-            label = VEHICLE_CLASSES.get(cls_id, "car")
+            label = YOLO_CLASSES.get(cls_id)
+            if label is None:
+                continue
             xyxy = box.xyxy[0].cpu().numpy()
             conf = float(box.conf[0])
             if box.id is not None:
@@ -264,6 +328,7 @@ class OfflineYOLOVehicleDetector:
 
     def detect(self, frame):
         if self.model is None:
+            self.last_traffic = []
             if self._last_dets and self._coast_frames < self.max_coast_frames:
                 self._coast_frames += 1
                 return list(self._last_dets)
@@ -272,33 +337,32 @@ class OfflineYOLOVehicleDetector:
         try:
             yolo_frame, full_h, full_w = _yolo_view(frame)
             tracker = _TRACKER_YAML if os.path.isfile(_TRACKER_YAML) else "bytetrack.yaml"
+            track_kw = dict(
+                persist=True,
+                imgsz=self.imgsz,
+                tracker=tracker,
+                classes=list(YOLO_CLASSES.keys()),
+                verbose=False,
+                conf=self.conf_thresh,
+                iou=0.50,
+            )
             try:
-                results = self.model.track(
-                    yolo_frame,
-                    persist=True,
-                    imgsz=self.imgsz,
-                    tracker=tracker,
-                    classes=list(VEHICLE_CLASSES.keys()),
-                    verbose=False,
-                    conf=self.conf_thresh,
-                    iou=0.50,
-                    agnostic_nms=True,
-                )[0]
+                results = self.model.track(yolo_frame, agnostic_nms=True, **track_kw)[0]
             except TypeError:
-                results = self.model.track(
-                    yolo_frame,
-                    persist=True,
-                    imgsz=self.imgsz,
-                    tracker=tracker,
-                    classes=list(VEHICLE_CLASSES.keys()),
-                    verbose=False,
-                    conf=self.conf_thresh,
-                    iou=0.50,
-                )[0]
+                results = self.model.track(yolo_frame, **track_kw)[0]
+            parsed = self._parse_results(results)
+            traffic = []
+            vehicles = []
+            for det in parsed:
+                if det["class"] in _TRAFFIC_NAMES:
+                    if det["class"] == "traffic light":
+                        det["light"] = classify_traffic_light(frame, det["bbox"])
+                    traffic.append(det)
+                elif det["class"] in _VEHICLE_NAMES:
+                    vehicles.append(det)
+            self.last_traffic = traffic
             detections = _drop_ego_hood(
-                self._recover_ids(
-                    _dedupe_vehicle_boxes(self._parse_results(results))
-                ),
+                self._recover_ids(_dedupe_vehicle_boxes(vehicles)),
                 full_w,
                 full_h,
             )
@@ -314,6 +378,7 @@ class OfflineYOLOVehicleDetector:
             return []
         except Exception as e:
             print(f"[ObjectDetector] Detection error: {e}")
+            self.last_traffic = []
             if self._last_dets and self._coast_frames < self.max_coast_frames:
                 self._coast_frames += 1
                 return list(self._last_dets)

@@ -207,7 +207,7 @@ class ClusterController(QObject):
         self._has_frame = False
         self._show_camera = False
         self._lane_draw = True
-        self._show_plan = True
+        self._show_plan = False
         # Fallback planner for workers that do not plan themselves (simulation).
         self._planner = make_planner()
         self._planner_kind = planner_kind(self._planner)
@@ -246,6 +246,8 @@ class ClusterController(QObject):
             self.worker.set_lane_draw(self._lane_draw)
         if hasattr(self.worker, "set_plan_draw"):
             self.worker.set_plan_draw(self._show_plan)
+        if self.bev is not None:
+            self.bev.set_plan_visible(self._show_plan)
         if hasattr(self.worker, "set_planner_kind"):
             self.worker.set_planner_kind(self._planner_kind)
         self.worker.start()
@@ -294,16 +296,9 @@ class ClusterController(QObject):
 
     @Slot()
     def togglePlanner(self):
-        """Switch between the behaviour planner (IDM + MOBIL) and the template one."""
-        kind = "templates" if self._planner_kind == "behavior" else "behavior"
-        self._planner_kind = kind
-        if kind not in self._planners:
-            self._planners[kind] = make_planner(kind)
-        self._planner = self._planners[kind]
-        self._planner.reset()
-        if self.worker is not None and hasattr(self.worker, "set_planner_kind"):
-            self.worker.set_planner_kind(kind)
-        print(f"[Cluster] planner: {kind}", flush=True)
+        """K-means templates are parked. The safe-place band stays on IDM + MOBIL."""
+        # kind = "templates" if self._planner_kind == "behavior" else "behavior"
+        print("[Cluster] K-means planner is off; safe place stays IDM", flush=True)
         self._refresh()
 
     @Slot()
@@ -450,6 +445,7 @@ class ClusterController(QObject):
             src_label = str(alerts.get("speed_source") or "")
             hud["speedSourceText"] = src_label if src_label in ("fixed speed", "OBD-II") else ""
         hud["speedUnit"] = "KM/H" if kmh else "MPH"
+        hud["trafficLight"] = str(alerts.get("traffic_light") or "")
         hud["miniBev"] = self.bev.mini_bev_json() if self.bev is not None else "{}"
 
         # Speed limit (sign OCR reads US mph plates)

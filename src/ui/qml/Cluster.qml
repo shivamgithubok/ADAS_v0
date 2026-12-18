@@ -899,6 +899,53 @@ Item {
             Item {
                 width: 300
                 height: speedGauge.height
+
+                // Lamp beside the speed donut. Hidden until a light is detected.
+                Item {
+                    id: trafficLamp
+                    readonly property string state: String(app.val("trafficLight", ""))
+                    visible: state === "red" || state === "yellow" || state === "green" || state === "unknown"
+                    width: 42
+                    height: 84
+                    x: speedGauge.x - width - 12
+                    y: (speedGauge.height - height) / 2
+                    readonly property color ring: state === "red" ? "#FF4D5E"
+                                                  : (state === "yellow" ? "#FFC107"
+                                                  : (state === "green" ? "#3DDC6E" : "#6E7886"))
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 14
+                        color: "#12121C"
+                        border.width: 1.6
+                        border.color: trafficLamp.ring
+                    }
+                    Repeater {
+                        model: ["red", "yellow", "green"]
+                        Rectangle {
+                            readonly property bool lit: trafficLamp.state === modelData
+                            width: 14
+                            height: 14
+                            radius: 7
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 10 + index * 24
+                            color: lit
+                                   ? (modelData === "red" ? "#FF4D5E"
+                                      : (modelData === "yellow" ? "#FFC107" : "#3DDC6E"))
+                                   : "#2A2A36"
+                            Rectangle {
+                                visible: parent.lit
+                                width: 5
+                                height: 5
+                                radius: 2.5
+                                x: 3
+                                y: 2
+                                color: Qt.rgba(1, 1, 1, 0.72)
+                            }
+                        }
+                    }
+                }
+
                 Item {
                     id: speedGauge
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -1228,9 +1275,7 @@ Item {
                         { a: "open", t: "Open video  O" },
                         { a: "camera", t: app.val("showCamera", false) ? "3D view  C" : "Camera  C" },
                         { a: "lanes", t: app.val("laneDraw", true) ? "Lane paint on  L" : "Lane paint off  L" },
-                        { a: "plan", t: app.val("showPlan", true) ? "Path on  P" : "Path off  P" },
-                        { a: "planner", t: app.val("plannerKind", "behavior") === "templates"
-                                           ? "Planner: Templates  T" : "Planner: IDM  T" },
+                        { a: "plan", t: app.val("showPlan", false) ? "Path on  P" : "Path off  P" },
                         { a: "mute", t: app.val("muted", false) ? "Sound off  M" : "Sound on  M" },
                         { a: "full", t: "Full screen  F" }
                     ]
@@ -1268,7 +1313,6 @@ Item {
         else if (a === "camera") cluster.toggleCamera()
         else if (a === "lanes") cluster.toggleLaneDraw()
         else if (a === "plan") cluster.togglePlan()
-        else if (a === "planner") cluster.togglePlanner()
         else if (a === "mute") cluster.toggleMute()
         else if (a === "full") cluster.toggleFullscreen()
     }
@@ -1290,7 +1334,6 @@ Item {
         case Qt.Key_C: app.action("camera"); break
         case Qt.Key_L: app.action("lanes"); break
         case Qt.Key_P: app.action("plan"); break
-        case Qt.Key_T: app.action("planner"); break
         case Qt.Key_M: app.action("mute"); break
         case Qt.Key_F: app.action("full"); break
         case Qt.Key_Escape: cluster.exitFullscreen(); break

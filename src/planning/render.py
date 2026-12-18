@@ -28,6 +28,8 @@ from src.planning.planner import LEVEL_CAUTION, LEVEL_WARNING, PlanResult
 # BGR, matching the cluster palette: teal path, amber caution, red no safe path.
 PLAN_BGR = {1: (210, 225, 56), 2: (77, 216, 255), 3: (126, 94, 255)}
 ALT_BGR = (200, 200, 200)
+# Model trajectory only. BGR green, distinct from the local planner's teal.
+QWEN_BGR = (80, 210, 70)
 
 # The front band starts where the lane paint does: nearer is the bonnet.
 FRONT_NEAR_Y_M = float(getattr(lane_cfg, "CORRIDOR_Y_START_M", 10.0))
@@ -154,6 +156,22 @@ def draw_plan_front(img: np.ndarray, plan: Optional[PlanResult], P_matrix,
     return img
 
 
+def draw_qwen_strip(img: np.ndarray, plan: Optional[PlanResult], P_matrix,
+                    frame_transform=None) -> np.ndarray:
+    """Thin green trajectory from Qwen. Not the car-width safe-place band."""
+    if plan is None or not plan.valid or plan.path is None:
+        return img
+    h, w = img.shape[:2]
+    path = np.vstack([[0.0, 0.0], plan.path[:, :2]])
+    dense = _densify(path, FRONT_NEAR_Y_M, FRONT_SAMPLES)
+    uv = _project_arr(dense, P_matrix, frame_transform, w, h)
+    uv = uv[np.isfinite(uv).all(axis=1)]
+    if len(uv) < 2:
+        return img
+    cv2.polylines(img, [np.round(uv).astype(np.int32)], False, QWEN_BGR, 5, cv2.LINE_AA)
+    return img
+
+
 # ------------------------------------------------------------------- 3D scene
 def scene_rows(plan: Optional[PlanResult], to_render_x: Callable[[float, float], float],
                poly_segments: Callable, start_y: float = 5.0,
@@ -199,5 +217,5 @@ def plan_replaces_corridor(plan: Optional[PlanResult], shown: bool) -> bool:
     return bool(shown and plan is not None and plan.valid and plan.path is not None)
 
 
-__all__ = ["draw_plan_front", "scene_rows", "level_for_scene",
+__all__ = ["draw_plan_front", "draw_qwen_strip", "scene_rows", "level_for_scene",
            "plan_replaces_corridor", "LEVEL_CAUTION"]

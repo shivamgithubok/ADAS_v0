@@ -251,8 +251,9 @@ class _BevDriver:
         self._tag_seed = None
         # Planned path from src/planning (line, safe band, alternatives).
         self._plan = None
-        self._show_plan = True
+        self._show_plan = False
         self._last_plan_json = (None, None, None)
+        self._last_qwen_json = None
         self._line_seen_t = {}   # road-fixed boundary id -> last time detected
 
         self._push_camera(
@@ -1062,10 +1063,8 @@ class _BevDriver:
     def _publish_plan(self):
         """Push the planned path to BevScene: chosen line, its band, safe alternatives."""
         plan = self._plan if self._show_plan else None
-        alts_n = 4 if plan is not None and getattr(plan, "planner", "") == "qwen" else 0
         line, band, alts = scene_rows(
             plan, self._render_x, self._poly_segments, start_y=CORRIDOR_START_M,
-            max_alts=alts_n,
         )
         out = tuple(json.dumps(r, separators=(",", ":")) for r in (line, band, alts))
         for name, js, last in zip(("planJson", "planBandJson", "planAltJson"),
@@ -1074,6 +1073,19 @@ class _BevDriver:
                 self._set(name, js)
         self._last_plan_json = out
         self._set("planLevel", level_for_scene(plan))
+        self._publish_qwen()
+
+    def _publish_qwen(self):
+        """Thin green strip only. The car-width band stays the safe-place plan."""
+        qplan = getattr(self, "_qwen_plan", None)
+        line, _band, _alts = scene_rows(
+            qplan, self._render_x, self._poly_segments, start_y=CORRIDOR_START_M,
+            main_width=0.35,
+        )
+        js = json.dumps(line, separators=(",", ":"))
+        if js != self._last_qwen_json:
+            self._last_qwen_json = js
+            self._set("qwenJson", js)
 
     def _chevron_payload(self):
         """Chevrons on the gap band (spec UX-FCW-02, UX-GAP-03)."""
@@ -1197,6 +1209,7 @@ class _BevDriver:
 
         self._ego_speed_mps = None if speed_mps is None else float(speed_mps)
         alerts = alerts or {}
+        self._qwen_plan = alerts.get("qwen_plan")
         world = alerts.get("lane_world")
         if world is None:
             lines = [l for l in (left_3d, right_3d) if l is not None]

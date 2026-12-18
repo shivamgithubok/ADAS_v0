@@ -14,7 +14,7 @@ from PySide6.QtCore import QThread, Signal
 from src.inference.postprocess import postprocess_onnx_output
 from src.inference.lane_preprocess import prepare_lane_input
 from src.inference.cipo_tracker import CIPOTracker
-from src.inference.object_detector import OfflineYOLOVehicleDetector
+from src.inference.object_detector import OfflineYOLOVehicleDetector, select_traffic_light
 from src.inference.speed_limit_tracker import SpeedLimitTracker
 from src.inference.traffic_sign_detector import (
     TrafficSignDetector,
@@ -25,7 +25,7 @@ from src.inference.traffic_sign_detector import (
 from src.inference.lprnet import LPRNetRecognizer, annotate_speed_dets, default_paths as lpr_paths
 from src.inference.ldw_fcw import AdasWarningTracker, draw_adas_alerts
 from src.utils.paint_snap import LaneDrawStabilizer
-from src.utils.split_visualization import draw_front_view_cipo
+from src.utils.split_visualization import draw_front_view_cipo, draw_yolo_traffic
 from src.utils import lane_debug_overlay
 from src.utils.camera_transform import CameraTransform
 from src.tracking.road_state import RoadStateEstimator
@@ -161,6 +161,10 @@ class InferenceWorker(QThread):
         self.isa = SpeedLimitTracker(confirm_hits=3, act_conf=0.55)
         self._sign_every = 4
         self._last_sign_dets = []
+        self._yolo_traffic = []
+        self._traffic_frame_w = 0
+        self._light_state = ""
+        self._light_until = 0.0
         self._isa_use_class = True
         self.alerts = AdasWarningTracker()
         # P is LOCKED to OpenLane training extrinsics. Retuning pitch (e.g. Garmin -6°)
@@ -187,7 +191,8 @@ class InferenceWorker(QThread):
             # Build the template planner's K-means bank in the background now, so
             # switching to it from the cluster (T) does not stall a frame.
             TemplateBank.shared(DEFAULT_CONFIG.templates).warm_up_async()
-        self.show_plan = self.planner is not None
+        # Margin corridor is the default. Path (P) turns the safe-path band on.
+        self.show_plan = False
         # Monocular Qwen-Drive on localhost (Thor). ADAS_QWEN=0 leaves the local planner only.
         self.qwen = QwenDriveBridge() if qwen_enabled() else None
         self._plan_log_every = int(os.environ.get("ADAS_PLAN_LOG", "0") or 0)
@@ -439,6 +444,7 @@ class InferenceWorker(QThread):
                 proposals = []
                 raw_proposals = None
                 processed_objs = []
+                self._yolo_traffic = []
                 cipo_obj = None
                 cipo_status = "SAFE"
                 ego_left, ego_right = None, None
@@ -507,6 +513,9 @@ class InferenceWorker(QThread):
                     ran_sign = False
                     try:
                         raw_detections = detector.detect(frame) if detector else []
+                        if detector is not None:
+                            self._yolo_traffic = list(detector.last_traffic)
+                            self._traffic_frame_w = int(frame.shape[1]) if frame is not None else 0
                         if self.sign_detector is not None and (frame_i % self._sign_every) == 0:
                             sign_dets, _ = self.sign_detector.detect(frame)
                             sign_dets = filter_sign_dets(sign_dets, frame.shape)
@@ -586,6 +595,7 @@ class InferenceWorker(QThread):
                     road_state is not None and getattr(road_state, "status", "") == "PREDICTED"
                 )
                 alerts_snap["speed_source"] = speed_src.label
+                alerts_snap["traffic_light"] = self._held_traffic_light()
                 lane_world = getattr(road_state, "lane_world", None)
                 alerts_snap["lane_world"] = lane_world
                 if lane_world is not None and lane_world.event:
@@ -645,6 +655,9 @@ class InferenceWorker(QThread):
                         ),
                         ego_speed_mps=speed_mps,
                         show_lanes=bool(self.show_lane_draw),
+                    )
+                    annotated_frame = draw_yolo_traffic(
+                        annotated_frame, self._yolo_traffic
                     )
                     if lane_debug_overlay.enabled() and annotated_frame.shape[:2] == frame.shape[:2]:
                         if lane_world is not None and lane_world.event:
@@ -776,6 +789,18 @@ class InferenceWorker(QThread):
     def set_lane_draw(self, on):
         self.show_lane_draw = bool(on)
         return self.show_lane_draw
+
+    def _held_traffic_light(self):
+        """Keep the last lamp for a short gap so the icon does not flicker."""
+        state = select_traffic_light(self._yolo_traffic, self._traffic_frame_w)
+        now = time.perf_counter()
+        if state:
+            self._light_state = state
+            self._light_until = now + 0.8
+            return state
+        if now < self._light_until:
+            return self._light_state
+        return ""
 
     def set_plan_draw(self, on):
         self.show_plan = bool(on) and self.planner is not None
