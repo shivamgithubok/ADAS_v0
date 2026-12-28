@@ -24,6 +24,13 @@ LANE_X_SCALE = 1.235
 # Aggressive + shorter range on GRMN6694_360 (stride2, N=902):
 #   y50 + max_lanes 3 + |x|<=5.5  vs  mild y100/L4/x7:
 #   avgL 2.85→2.45, >=4 33%→0%, CONF 71.0%→73.4%, corr ~91% held.
+# Category head (src/inference/lane_category.py). Id 20 is a curbside.
+# Drop it only when a painted line is already closer on the same side.
+# Blind drops are wrong: on GRMN6695 the head sometimes calls the centerline
+# a curbside, and that line is the inner boundary so it is kept.
+# Probe: scripts/debug/lane_category_probe.py on GRMN6693_540 and GRMN6695_540p30.
+DROP_ROAD_EDGE_LANES = True
+
 CONF_THRESHOLD = 0.43          # was 0.40; mild raise drops weak extras
 NMS_THRES_M = 1.4              # true m; was 2.0 in inflated network m
 MAX_LANES = 4                  # ego L/R + one adjacent each side

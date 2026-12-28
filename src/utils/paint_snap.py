@@ -54,6 +54,12 @@ def lane_paint_mask(frame: np.ndarray, calib=None) -> np.ndarray:
 SNAP_WINDOW_M = 1.0
 # After the line is on the paint, ignore a snap that leaps to another stripe.
 SHIFT_JUMP_M = 0.40
+# ... but only for a moment. A new position that persists this many frames in a
+# row is the real stripe, and the stroke re-locks onto it. Without this a stroke
+# that once locked onto the wrong edge stayed there for good: on GRMN6694 the
+# right stroke held a +0.64 m shift for 300+ frames while every frame's own
+# snap said 0 m, and was drawn inside the lane.
+RELOCK_FRAMES = 5
 SLOT_MATCH_M = 1.15
 # A move bigger than this is the car changing lanes, not the same stripe.
 LANE_MOVE_M = 1.50
@@ -185,8 +191,13 @@ class LaneDrawStabilizer:
         snapped_f = [(float(u), float(v)) for u, v in snapped]
         shift = _median_shift_m(raw, snapped_f, calib)
         if on_paint and abs(shift - float(prev)) > SHIFT_JUMP_M:
-            held = [(float(u), float(v)) for u, v in slot["pts"]]
-            return held, prev, True
+            slot["reject_n"] = int(slot.get("reject_n", 0)) + 1
+            if slot["reject_n"] < RELOCK_FRAMES:
+                held = [(float(u), float(v)) for u, v in slot["pts"]]
+                return held, prev, True
+            # Persistent: re-lock onto the new position.
+        if slot is not None:
+            slot["reject_n"] = 0
         found = abs(shift) > 0.04 or on_paint
         return snapped_f, shift, bool(found)
 

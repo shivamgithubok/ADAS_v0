@@ -1,6 +1,7 @@
 import numpy as np
 
 from src.inference import lane_filter_config as cfg
+from src.inference.lane_category import keep_as_lane_mask
 
 ANCHOR_LEN = 20
 ANCHOR_Y_STEPS = np.array(
@@ -89,15 +90,22 @@ def postprocess_onnx_output(
     nms_thres=None,
     max_lanes=None,
     apply_geometry_filter=True,
+    drop_road_edges=None,
 ):
     """
     Decode Anchor3DLane raw proposals -> filtered lanes + scores.
 
     Defaults come from src.inference.lane_filter_config (easy to tune).
+
+    ``drop_road_edges`` removes a curbside (OpenLane id 20) only when a
+    painted line already sits closer to the car on that side. A curbside
+    that is the inner line is kept. Default follows ``DROP_ROAD_EDGE_LANES``.
     """
     conf_threshold = cfg.CONF_THRESHOLD if conf_threshold is None else conf_threshold
     nms_thres = cfg.NMS_THRES_M if nms_thres is None else nms_thres
     max_lanes = cfg.MAX_LANES if max_lanes is None else max_lanes
+    if drop_road_edges is None:
+        drop_road_edges = bool(getattr(cfg, "DROP_ROAD_EDGE_LANES", False))
 
     proposals = reg_proposals[0].copy()
     # Undo the network's lateral scale bias before anything reads X, so every
@@ -149,6 +157,14 @@ def postprocess_onnx_output(
 
     proposals = proposals[final_idx]
     kept_scores = kept_scores[final_idx]
+
+    # Drop curbsides before the lane cap so a road edge cannot take a slot
+    # that a painted line would have filled.
+    if drop_road_edges and len(proposals):
+        keep_paint = keep_as_lane_mask(proposals)
+        proposals, kept_scores = proposals[keep_paint], kept_scores[keep_paint]
+        if proposals.shape[0] == 0:
+            return proposals, None
 
     # Prefer near-ego lanes when capping: re-rank by |mean_x| among survivors,
     # but break ties with score so strong far lanes can still win a slot.

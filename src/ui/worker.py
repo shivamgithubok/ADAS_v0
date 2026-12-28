@@ -30,6 +30,9 @@ from src.utils import lane_debug_overlay
 from src.utils.camera_transform import CameraTransform
 from src.tracking.road_state import RoadStateEstimator
 from src.utils.speed_source import make_speed_source
+from src.planning import DEFAULT_CONFIG, make_planner, planner_kind
+from src.planning.templates import TemplateBank
+from src.planning.render import draw_plan_front, plan_replaces_corridor
 _LIVE_TRT_RUNTIMES = []
 
 
@@ -173,6 +176,18 @@ class InferenceWorker(QThread):
         self._ui_height = None
         self._lane_view = None
         self.lane_draw = LaneDrawStabilizer()
+        # Safe-path planner (src/planning). Advisory display only.
+        # ADAS_PLANNER=0 turns it off; ADAS_PLANNER_KIND=behavior|templates picks one;
+        # ADAS_PLAN_LOG=N prints a summary every N frames.
+        self.planner = make_planner() if os.environ.get("ADAS_PLANNER", "1") != "0" else None
+        # Built planners by kind, so switching back and forth keeps each one warm.
+        self._planners = {} if self.planner is None else {planner_kind(self.planner): self.planner}
+        if self.planner is not None and DEFAULT_CONFIG.prebuild_templates:
+            # Build the template planner's K-means bank in the background now, so
+            # switching to it from the cluster (T) does not stall a frame.
+            TemplateBank.shared(DEFAULT_CONFIG.templates).warm_up_async()
+        self.show_plan = self.planner is not None
+        self._plan_log_every = int(os.environ.get("ADAS_PLAN_LOG", "0") or 0)
 
     def set_calibration(self, pitch_deg, height_m):
         """OpenLane P stays locked. Use set_object_calib for ranging sliders."""
@@ -400,6 +415,8 @@ class InferenceWorker(QThread):
                         last_source_ms = None
                         frame_i = 0
                         self.lane_draw.reset()
+                        if self.planner is not None:
+                            self.planner.reset()
                         continue
                     if live:
                         now = time.perf_counter()
@@ -413,6 +430,7 @@ class InferenceWorker(QThread):
                         last_source_ms = source_ms
 
                 proposals = []
+                raw_proposals = None
                 processed_objs = []
                 cipo_obj = None
                 cipo_status = "SAFE"
@@ -566,19 +584,38 @@ class InferenceWorker(QThread):
                 if lane_world is not None and lane_world.event:
                     print(f"[LaneWorld] frame {frame_i}: {lane_world.event}")
 
+                # Step C2: template trajectory planner on lanes + tracked objects.
+                plan = None
+                if self.planner is not None and frame is not None and use_trt:
+                    try:
+                        plan = self.planner.update(
+                            lane_world, processed_objs, speed_mps, dt=source_dt,
+                            proposals=raw_proposals,
+                        )
+                    except Exception as pe:
+                        print(f"[Planner] frame {frame_i}: {pe}", flush=True)
+                        plan = None
+                    if plan is not None and self._plan_log_every > 0 \
+                            and frame_i % self._plan_log_every == 0:
+                        print(f"[Planner] frame {frame_i}: {plan.summary()}", flush=True)
+                alerts_snap["plan"] = plan
+
                 # Step D: All rendering reads the same validated temporal road state.
                 if frame is None or not use_trt:
                     left_3d, right_3d = None, None
 
                 # Step E: Render Front View Overlay (Lanes + Drivable Corridor + 3D Bboxes)
                 if frame is not None:
+                    # The planned path band is the drivable surface when it is
+                    # drawn; the lime corridor fill would sit under it twice.
+                    plan_drawn = plan_replaces_corridor(plan, self.show_plan)
                     annotated_frame = draw_front_view_cipo(
                         frame,
                         proposals,
                         processed_objs,
                         cipo_obj,
                         np.asarray(self.P_matrix, dtype=np.float64),
-                        show_drivable=True,
+                        show_drivable=not plan_drawn,
                         ego_left=ego_left,
                         ego_right=ego_right,
                         frame_transform=frame_transform,
@@ -603,6 +640,12 @@ class InferenceWorker(QThread):
                             objects=processed_objs,
                             lines=proposals,
                             last_event=getattr(self, "_lane_debug_event", ""),
+                        )
+                    if plan_drawn:
+                        annotated_frame = draw_plan_front(
+                            annotated_frame, plan,
+                            np.asarray(self.P_matrix, dtype=np.float64),
+                            frame_transform=frame_transform,
                         )
                     if self.sign_detector is not None:
                         ego_mph = None
@@ -714,3 +757,22 @@ class InferenceWorker(QThread):
     def set_lane_draw(self, on):
         self.show_lane_draw = bool(on)
         return self.show_lane_draw
+
+    def set_plan_draw(self, on):
+        self.show_plan = bool(on) and self.planner is not None
+        return self.show_plan
+
+    def set_planner_kind(self, kind):
+        """Swap the safe-path planner ("behavior" or "templates") at run time.
+
+        Called from the UI thread; the worker picks up the new object on its
+        next frame (a single attribute assignment).
+        """
+        if self.planner is None:
+            return None
+        p = self._planners.get(kind)
+        if p is None:
+            p = self._planners[kind] = make_planner(kind)
+        p.reset()
+        self.planner = p
+        return kind
