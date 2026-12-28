@@ -437,13 +437,25 @@ class ClusterController(QObject):
         hud.update(sourceKind=kind, sourceLabel=label, paused=self._paused)
 
         # Speed
+        src_label = str(alerts.get("speed_source") or "")
+        show_src = src_label in ("fixed speed", "OBD-II", "GPS")
+        gps = alerts.get("gps") or {}
+        if src_label == "GPS":
+            if gps.get("fix") and gps.get("latitude") is not None:
+                src_label = f"GPS  {float(gps['latitude']):.5f}, {float(gps['longitude']):.5f}"
+            else:
+                nview = int(gps.get("satellites_in_view") or gps.get("satellites") or 0)
+                src_label = f"GPS  no fix · {nview} sats" if nview else "GPS  no fix"
+            show_src = True
         if speed is None:
             hud["speedText"] = "--"
-            hud["speedSourceText"] = "No speed source" if last else ""
+            if show_src:
+                hud["speedSourceText"] = src_label
+            else:
+                hud["speedSourceText"] = "No speed source" if last else ""
         else:
             hud["speedText"] = str(int(round(max(0.0, float(speed)) * conv)))
-            src_label = str(alerts.get("speed_source") or "")
-            hud["speedSourceText"] = src_label if src_label in ("fixed speed", "OBD-II") else ""
+            hud["speedSourceText"] = src_label if show_src else ""
         hud["speedUnit"] = "KM/H" if kmh else "MPH"
         hud["trafficLight"] = str(alerts.get("traffic_light") or "")
         hud["miniBev"] = self.bev.mini_bev_json() if self.bev is not None else "{}"

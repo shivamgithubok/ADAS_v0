@@ -84,7 +84,7 @@ class SimulationWorker(QThread):
 
     FPS = 15.0
 
-    def __init__(self, parent=None, render_camera=True):
+    def __init__(self, parent=None, render_camera=True, speed_spec="auto"):
         super().__init__(parent)
         self.running = False
         self.paused = False
@@ -95,6 +95,17 @@ class SimulationWorker(QThread):
         self.alerts = AdasWarningTracker()
         self.ground_calib = None
         self.t = 0.0
+        self.speed_spec = speed_spec or "auto"
+        self.speed_source = None
+        spec = str(self.speed_spec).strip().lower()
+        if spec == "gps" or spec.startswith("gps:"):
+            from src.utils.speed_source import make_speed_source
+            try:
+                self.speed_source = make_speed_source(self.speed_spec)
+                print(f"[ADAS] Speed source: {self.speed_source.name}", flush=True)
+            except Exception as exc:
+                print(f"[ADAS] GPS speed unavailable: {exc}", flush=True)
+                self.speed_source = None
         self._reset_world()
 
     # ------------------------------------------------------------ world
@@ -259,8 +270,20 @@ class SimulationWorker(QThread):
             cipo_status = "SAFE"
 
         warn_left, warn_right = self._bracket_pair(proposals)
+        speed_mps = float(self.ego_mps)
+        speed_label = "simulated"
+        gps_heading = None
+        gps_snap = None
+        if self.speed_source is not None:
+            live_mps = self.speed_source.get_mps(0)
+            speed_mps = None if live_mps is None else float(live_mps)
+            speed_label = self.speed_source.label
+            if hasattr(self.speed_source, "get_heading_deg"):
+                gps_heading = self.speed_source.get_heading_deg()
+            if hasattr(self.speed_source, "snapshot"):
+                gps_snap = self.speed_source.snapshot()
         alerts = self.alerts.update(warn_left, warn_right, "CONFIRMED", cipo, cipo_status,
-                                    self.ego_mps, dt=dt, objects=objs)
+                                    speed_mps, dt=dt, objects=objs)
         alerts["isa"] = {"posted_mph": self.limit, "candidate_mph": self.limit,
                          "status": "CONFIRMED", "conf": 0.9}
         alerts["road_status"] = "CONFIRMED"
@@ -268,14 +291,18 @@ class SimulationWorker(QThread):
         alerts["cipo_status"] = cipo_status
         alerts["n_objects"] = len(objs)
         alerts["lane_held"] = False
-        alerts["speed_source"] = "simulated"
+        alerts["speed_source"] = speed_label
+        if gps_heading is not None:
+            alerts["gps_heading_deg"] = gps_heading
+        if gps_snap is not None:
+            alerts["gps"] = gps_snap
 
         frame = (self._render_camera(objs, left, right) if self.render_camera
                  else np.zeros((360, 640, 3), np.uint8))
         latency = (time.perf_counter() - t0) * 1000.0
         self.frame_processed.emit(
             frame, proposals, objs, cipo, cipo_status, left, right,
-            float(self.FPS), float(latency), float(self.ego_mps), float(dt), alerts,
+            float(self.FPS), float(latency), speed_mps, float(dt), alerts,
         )
         self.t += dt
 
@@ -300,6 +327,12 @@ class SimulationWorker(QThread):
     def stop(self):
         self.running = False
         self.wait()
+        if self.speed_source is not None:
+            try:
+                self.speed_source.close()
+            except Exception:
+                pass
+            self.speed_source = None
 
     def toggle_pause(self):
         self.paused = not self.paused

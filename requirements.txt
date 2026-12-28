@@ -7,4 +7,5 @@ flatbuffers>=23.5.26
 PySide6>=6.6.0
 Pillow>=10.0.0
 ultralytics>=8.0.0
-
+pynmea2==1.19.0
+pyserial==3.5

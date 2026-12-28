@@ -216,6 +216,7 @@ class _BevDriver:
         self._heading = HeadingEstimator()
         self._kind_vote = {}  # tid -> {truck, hits}
         self._ego_pose = EgoPose()
+        self._gps_heading0 = None
         self._turn_yaw_deg = 0.0
         self._world_flash_deg = 0.0
         self._ego_speed_mps = None
@@ -1217,7 +1218,16 @@ class _BevDriver:
         self.lane_frame.set_world(world, speed_mps=speed_mps, dt=dt)
         self._sync_world(world)
         kappa = (2.0 * float(self.lane_frame.curvature)) if self.lane_frame.valid else None
-        self._ego_pose.update(dt, speed_mps, kappa=kappa)
+        course_rad = None
+        gps_hdg = alerts.get("gps_heading_deg")
+        # GPS course is noisy when stopped; only blend it in while moving.
+        if gps_hdg is not None and speed_mps is not None and float(speed_mps) >= 1.5:
+            if self._gps_heading0 is None:
+                self._gps_heading0 = float(gps_hdg)
+            delta = (float(gps_hdg) - self._gps_heading0 + 180.0) % 360.0 - 180.0
+            # GPS heading is clockwise from north; ego psi is left-positive.
+            course_rad = -math.radians(delta)
+        self._ego_pose.update(dt, speed_mps, kappa=kappa, course_rad=course_rad)
         if not self.lane_frame.valid:
             self._slots.reset()
         slots, offsets = self._active_slots(self.proposals)

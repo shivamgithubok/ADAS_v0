@@ -455,6 +455,9 @@ class InferenceWorker(QThread):
                 if frame is not None:
                     speed_src.observe(frame, frame_i)
                 speed_mps = speed_src.get_mps(frame_i) if frame is not None else None
+                gps_heading = None
+                if hasattr(speed_src, "get_heading_deg"):
+                    gps_heading = speed_src.get_heading_deg()
                 alerts_snap = {
                     "ldw": "OFF",
                     "fcw": "OFF",
@@ -595,6 +598,10 @@ class InferenceWorker(QThread):
                     road_state is not None and getattr(road_state, "status", "") == "PREDICTED"
                 )
                 alerts_snap["speed_source"] = speed_src.label
+                if gps_heading is not None:
+                    alerts_snap["gps_heading_deg"] = gps_heading
+                if hasattr(speed_src, "snapshot"):
+                    alerts_snap["gps"] = speed_src.snapshot()
                 alerts_snap["traffic_light"] = self._held_traffic_light()
                 lane_world = getattr(road_state, "lane_world", None)
                 alerts_snap["lane_world"] = lane_world

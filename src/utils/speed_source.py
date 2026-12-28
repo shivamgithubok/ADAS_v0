@@ -9,6 +9,7 @@ speed figure, so the pipeline needs the vehicle's speed from somewhere:
     none            unknown speed (LDW stays off, FCW still runs)
     fixed:<v><unit> a constant, e.g. fixed:65mph or fixed:100kmh (bench demos)
     obd[:<port>]    live OBD-II PID 0x0D via an ELM327 adapter (pip install obd)
+    gps[:<port>]    live NMEA GPS speed/heading (default /dev/ttyUSB0, 4800 baud)
 
 ``get_mps(frame_index)`` returns metres per second or ``None``.
 """
@@ -166,6 +167,38 @@ class ObdSpeedSource(SpeedSource):
             pass
 
 
+class GpsSpeedSource(SpeedSource):
+    """Live NMEA GPS: speed, heading, and last fix."""
+
+    name = "gps"
+    label = "GPS"
+
+    def __init__(self, port: Optional[str] = None):
+        from src.inference.gps.gps_reader import GpsReader, PORT
+
+        self._reader = GpsReader(port=port or PORT)
+        self._reader.start()
+
+    def snapshot(self):
+        return self._reader.snapshot()
+
+    def get_mps(self, frame_index):
+        snap = self._reader.snapshot()
+        if not snap.get("fix") or snap.get("speed_kmh") is None:
+            return None
+        return float(snap["speed_kmh"]) * KMH_TO_MPS
+
+    def get_heading_deg(self):
+        snap = self._reader.snapshot()
+        if not snap.get("fix"):
+            return None
+        heading = snap.get("heading")
+        return None if heading is None else float(heading)
+
+    def close(self):
+        self._reader.close()
+
+
 _FIXED_RE = re.compile(r"^fixed:\s*([0-9.]+)\s*(mph|kmh|km/h|kph|mps|m/s)?$", re.IGNORECASE)
 
 
@@ -200,6 +233,10 @@ def make_speed_source(spec: Optional[str], video_path: Optional[str] = None) -> 
     if low.startswith("obd"):
         port = spec.split(":", 1)[1] if ":" in spec else None
         return ObdSpeedSource(port)
+    if low == "gps" or low.startswith("gps:"):
+        port = spec.split(":", 1)[1] if ":" in spec else None
+        return GpsSpeedSource(port)
     raise ValueError(
-        f"Unknown speed source '{spec}'. Use auto, json, none, fixed:65mph, fixed:100kmh, obd or obd:/dev/ttyUSB0"
+        f"Unknown speed source '{spec}'. Use auto, json, none, fixed:65mph, "
+        "fixed:100kmh, obd, obd:/dev/ttyUSB0, gps or gps:/dev/ttyUSB0"
     )

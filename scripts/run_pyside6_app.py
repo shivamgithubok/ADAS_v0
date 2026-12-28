@@ -70,7 +70,7 @@ def main():
     src.add_argument("--sim", action="store_true", help="Scripted perception (no TensorRT engines needed)")
     p.add_argument("--model", type=str, default="models/anchor3dlane_raw.engine", help="Lane TensorRT engine")
     p.add_argument("--speed", type=str, default="auto",
-                   help="Ego speed: auto | json | none | fixed:65mph | fixed:100kmh | obd | obd:/dev/ttyUSB0")
+                   help="Ego speed: auto | json | none | fixed:65mph | fixed:100kmh | obd | obd:/dev/ttyUSB0 | gps | gps:/dev/ttyUSB0")
     p.add_argument("--units", choices=("mph", "kmh"), default="mph", help="Display units")
     p.add_argument("--ui", choices=("cluster", "classic"), default="cluster", help="Front end")
     p.add_argument("--bev", choices=("quick3d", "painter"), default="quick3d",
@@ -131,7 +131,7 @@ def main():
     def make_worker(source_path):
         if source_path == "SIMULATION":
             from src.ui.sim_source import SimulationWorker
-            return SimulationWorker()
+            return SimulationWorker(speed_spec=args.speed)
         from src.ui.worker import InferenceWorker
         return InferenceWorker(video_path=source_path, model_path=args.model, speed_spec=args.speed)
 
